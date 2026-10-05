@@ -2,6 +2,8 @@ import { UserEventServiceClient } from "@google-cloud/retail";
 import { AiSearchModuleOptions } from "../types";
 
 export default class AiUserEventsService {
+  static identifier = "ai-user-events";
+  identifier = "ai-user-events";
   protected options_: AiSearchModuleOptions;
   protected userEventClient: UserEventServiceClient;
 

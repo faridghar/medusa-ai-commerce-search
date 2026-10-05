@@ -2,6 +2,8 @@ import { PredictionServiceClient } from "@google-cloud/retail";
 import { AiSearchModuleOptions } from "../types";
 
 export default class AiRecommendationsService {
+  static identifier = "ai-recommendations";
+  identifier = "ai-recommendations";
   protected options_: AiSearchModuleOptions;
   protected predictionClient: PredictionServiceClient;
 
