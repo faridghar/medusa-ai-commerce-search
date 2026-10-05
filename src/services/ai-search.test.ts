@@ -7,6 +7,8 @@ vi.mock("@google-cloud/retail", () => {
   }
   class MockProductClient {
     deleteProduct = vi.fn().mockResolvedValue([]);
+    updateProduct = vi.fn().mockResolvedValue([{}]);
+    createProduct = vi.fn().mockResolvedValue([{}]);
   }
   return {
     SearchServiceClient: MockSearchClient,

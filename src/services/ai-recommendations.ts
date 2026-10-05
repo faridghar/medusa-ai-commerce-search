@@ -15,6 +15,11 @@ export default class AiRecommendationsService {
     } else if (options.keyFilename) {
       clientOptions.keyFilename = options.keyFilename;
     }
+    if (options.apiEndpoint) {
+      clientOptions.apiEndpoint = options.apiEndpoint;
+    } else if (options.location && options.location !== "global") {
+      clientOptions.apiEndpoint = `${options.location}-retail.googleapis.com`;
+    }
     this.predictionClient = new PredictionServiceClient(clientOptions);
   }
 

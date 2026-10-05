@@ -16,6 +16,11 @@ export default class AiSearchService {
     } else if (options?.keyFilename) {
       clientOptions.keyFilename = options.keyFilename;
     }
+    if (options?.apiEndpoint) {
+      clientOptions.apiEndpoint = options.apiEndpoint;
+    } else if (options?.location && options.location !== "global") {
+      clientOptions.apiEndpoint = `${options.location}-retail.googleapis.com`;
+    }
 
     this.searchClient = new SearchServiceClient(clientOptions);
     this.productClient = new ProductServiceClient(clientOptions);
@@ -73,54 +78,57 @@ export default class AiSearchService {
   async addDocuments(indexName: string, documents: any[], type: string): Promise<void> {
     const parent = `projects/${this.options_.projectId}/locations/${this.options_.location || "global"}/catalogs/${this.options_.catalogId || "default_catalog"}/branches/${this.options_.branchId || "0"}`;
     
-    // Process in batches if necessary, but here we just loop and add
     for (const doc of documents) {
+      const rawCategories = doc.categories?.map((c: any) => (typeof c === "string" ? c : c?.name || c?.title)).filter(Boolean) || [];
+      const categories = rawCategories.length > 0 ? rawCategories : ["Default"];
+      const name = `${parent}/products/${doc.id}`;
+
       const product = {
+        name,
         id: doc.id,
-        title: doc.title,
+        title: doc.title || doc.name || "Product",
         type: type === "variants" ? "VARIANT" : "PRIMARY",
         primaryProductId: type === "variants" ? doc.product_id : undefined,
-        categories: doc.categories?.map((c: any) => c.name) || [],
-        brands: doc.brand ? [doc.brand] : [],
-        description: doc.description,
-        availability: doc.inventory_quantity > 0 ? "IN_STOCK" : "OUT_OF_STOCK",
+        categories,
+        brands: doc.brand ? [doc.brand] : (doc.brands || []),
+        description: doc.description || undefined,
+        availability: (doc.inventory_quantity !== undefined && doc.inventory_quantity <= 0) ? "OUT_OF_STOCK" : "IN_STOCK",
         priceInfo: doc.price ? { price: doc.price, currencyCode: doc.currency_code || "USD" } : undefined,
       };
 
-      await this.productClient.createProduct({
-        parent,
-        product: product as any,
-        productId: doc.id
-      });
+      try {
+        await this.productClient.updateProduct({
+          product: product as any,
+          allowMissing: true,
+        });
+      } catch (err: any) {
+        if (err.code === 8 || err.message?.includes("Too frequent update")) {
+          await new Promise((resolve) => setTimeout(resolve, 1100));
+          await this.productClient.updateProduct({
+            product: product as any,
+            allowMissing: true,
+          });
+        } else {
+          throw err;
+        }
+      }
     }
   }
 
   async replaceDocuments(indexName: string, documents: any[], type: string): Promise<void> {
-    for (const doc of documents) {
-      const name = `projects/${this.options_.projectId}/locations/${this.options_.location || "global"}/catalogs/${this.options_.catalogId || "default_catalog"}/branches/${this.options_.branchId || "0"}/products/${doc.id}`;
-      
-      const product = {
-        name,
-        id: doc.id,
-        title: doc.title,
-        type: type === "variants" ? "VARIANT" : "PRIMARY",
-        primaryProductId: type === "variants" ? doc.product_id : undefined,
-        categories: doc.categories?.map((c: any) => c.name) || [],
-        brands: doc.brand ? [doc.brand] : [],
-        description: doc.description,
-        availability: doc.inventory_quantity > 0 ? "IN_STOCK" : "OUT_OF_STOCK",
-        priceInfo: doc.price ? { price: doc.price, currencyCode: doc.currency_code || "USD" } : undefined,
-      };
-
-      await this.productClient.updateProduct({
-        product: product as any
-      });
-    }
+    await this.addDocuments(indexName, documents, type);
   }
 
   async deleteDocument(indexName: string, documentId: string): Promise<void> {
     const name = `projects/${this.options_.projectId}/locations/${this.options_.location || "global"}/catalogs/${this.options_.catalogId || "default_catalog"}/branches/${this.options_.branchId || "0"}/products/${documentId}`;
-    await this.productClient.deleteProduct({ name });
+    try {
+      await this.productClient.deleteProduct({ name });
+    } catch (err: any) {
+      if (err.code === 5 || err.message?.includes("NOT_FOUND")) {
+        return;
+      }
+      throw err;
+    }
   }
 
   async deleteAllDocuments(indexName: string): Promise<void> {
@@ -132,31 +140,76 @@ export default class AiSearchService {
     let q: string;
     let opts: any;
 
-    if (typeof indexOrInput === "object" && indexOrInput !== null && ("q" in indexOrInput || "index" in indexOrInput)) {
-      q = indexOrInput.q || "";
-      opts = indexOrInput.options || {};
+    if (typeof indexOrInput === "object" && indexOrInput !== null) {
+      q = indexOrInput.q ?? indexOrInput.query ?? indexOrInput.filters?.q ?? query ?? "";
+      opts = indexOrInput.options ?? indexOrInput.search_options ?? options ?? {};
+      if (indexOrInput.pagination) {
+        opts.limit = opts.limit ?? indexOrInput.pagination.take;
+        opts.offset = opts.offset ?? indexOrInput.pagination.skip;
+      }
     } else {
       q = query || "";
       opts = options || {};
     }
 
     const configName = this.options_?.servingConfigs?.search || "default_search";
-    const placement = `projects/${this.options_?.projectId}/locations/${this.options_?.location || "global"}/catalogs/${this.options_?.catalogId || "default_catalog"}/placements/${configName}`;
+    const placement = `projects/${this.options_?.projectId}/locations/${this.options_?.location || "global"}/catalogs/${this.options_?.catalogId || "default_catalog"}/servingConfigs/${configName}`;
     
     try {
-      const [response]: any = await this.searchClient.search({
-        placement,
-        query: q,
-        visitorId: opts.visitorId || "default-visitor",
-        pageSize: opts.limit || 20,
-        offset: opts.offset || 0,
-        filter: opts.filter || "",
+      const [results, , rawResponse]: any = await this.searchClient.search(
+        {
+          placement,
+          query: q,
+          visitorId: opts.visitorId || "default-visitor",
+          pageSize: opts.limit || opts.take || 20,
+          offset: opts.offset || opts.skip || 0,
+          filter: opts.filter || "",
+        },
+        { autoPaginate: false }
+      );
+
+      let items: any[];
+      let totalHits: number;
+      let token: string = "";
+
+      if (rawResponse) {
+        items = Array.isArray(results) ? results : (rawResponse.results || []);
+        totalHits = rawResponse.totalSize ?? items.length;
+        token = rawResponse.attributionToken || "";
+      } else if (results && typeof results === "object") {
+        if (Array.isArray(results)) {
+          if (results.length === 1 && results[0] && typeof results[0] === "object" && ("attributionToken" in results[0] || "results" in results[0])) {
+            items = results[0].results || [];
+            totalHits = results[0].totalSize ?? items.length;
+            token = results[0].attributionToken || "";
+          } else {
+            items = results;
+            totalHits = results.length;
+          }
+        } else {
+          items = (results as any).results || [];
+          totalHits = (results as any).totalSize ?? items.length;
+          token = (results as any).attributionToken || "";
+        }
+      } else {
+        items = [];
+        totalHits = 0;
+      }
+
+      const hits = items.map((r: any) => {
+        const product = r.product || r;
+        const productId = r.id || product.id || product.name?.split("/").pop() || "";
+        return {
+          ...product,
+          document: product,
+          id: productId,
+        };
       });
 
       return {
-        hits: response.results?.map((r: any) => r.product) || [],
-        estimatedTotalHits: response.totalSize || 0,
-        attributionToken: response.attributionToken,
+        hits,
+        estimatedTotalHits: totalHits,
+        attributionToken: token,
       };
     } catch (err: any) {
       if (err.message?.includes("PERMISSION_DENIED") || err.message?.includes("UNAUTHENTICATED") || err.message?.includes("NOT_FOUND")) {
