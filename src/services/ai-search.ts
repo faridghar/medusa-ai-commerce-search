@@ -13,8 +13,6 @@ export default class AiSearchService {
       clientOptions.credentials = options.credentials;
     } else if (options.keyFilename) {
       clientOptions.keyFilename = options.keyFilename;
-    } else {
-      clientOptions.fallback = true;
     }
 
     this.searchClient = new SearchServiceClient(clientOptions);
@@ -30,12 +28,51 @@ export default class AiSearchService {
   }
 
   async addDocuments(indexName: string, documents: any[], type: string): Promise<void> {
-    // Implement bulk insert mapping to Retail API products
-    // Note: Documents are assumed to be Medusa products or variants
+    const parent = `projects/${this.options_.projectId}/locations/${this.options_.location || "global"}/catalogs/${this.options_.catalogId || "default_catalog"}/branches/${this.options_.branchId || "0"}`;
+    
+    // Process in batches if necessary, but here we just loop and add
+    for (const doc of documents) {
+      const product = {
+        id: doc.id,
+        title: doc.title,
+        type: type === "variants" ? "VARIANT" : "PRIMARY",
+        primaryProductId: type === "variants" ? doc.product_id : undefined,
+        categories: doc.categories?.map((c: any) => c.name) || [],
+        brands: doc.brand ? [doc.brand] : [],
+        description: doc.description,
+        availability: doc.inventory_quantity > 0 ? "IN_STOCK" : "OUT_OF_STOCK",
+        priceInfo: doc.price ? { price: doc.price, currencyCode: doc.currency_code || "USD" } : undefined,
+      };
+
+      await this.productClient.createProduct({
+        parent,
+        product: product as any,
+        productId: doc.id
+      });
+    }
   }
 
   async replaceDocuments(indexName: string, documents: any[], type: string): Promise<void> {
-    // Implement update mapping to Retail API products
+    for (const doc of documents) {
+      const name = `projects/${this.options_.projectId}/locations/${this.options_.location || "global"}/catalogs/${this.options_.catalogId || "default_catalog"}/branches/${this.options_.branchId || "0"}/products/${doc.id}`;
+      
+      const product = {
+        name,
+        id: doc.id,
+        title: doc.title,
+        type: type === "variants" ? "VARIANT" : "PRIMARY",
+        primaryProductId: type === "variants" ? doc.product_id : undefined,
+        categories: doc.categories?.map((c: any) => c.name) || [],
+        brands: doc.brand ? [doc.brand] : [],
+        description: doc.description,
+        availability: doc.inventory_quantity > 0 ? "IN_STOCK" : "OUT_OF_STOCK",
+        priceInfo: doc.price ? { price: doc.price, currencyCode: doc.currency_code || "USD" } : undefined,
+      };
+
+      await this.productClient.updateProduct({
+        product: product as any
+      });
+    }
   }
 
   async deleteDocument(indexName: string, documentId: string): Promise<void> {
@@ -44,7 +81,8 @@ export default class AiSearchService {
   }
 
   async deleteAllDocuments(indexName: string): Promise<void> {
-    // Complex to implement in Retail API without tracking. No-op or log warning.
+    // There is no bulk delete endpoint in Retail API. Typically requires deleting the branch.
+    console.warn("deleteAllDocuments is not directly supported by Google Cloud Retail API without branch deletion.");
   }
 
   async search(indexName: string, query: string, options: any): Promise<any> {

@@ -12,8 +12,6 @@ export default class AiUserEventsService {
       clientOptions.credentials = options.credentials;
     } else if (options.keyFilename) {
       clientOptions.keyFilename = options.keyFilename;
-    } else {
-      clientOptions.fallback = true;
     }
     this.userEventClient = new UserEventServiceClient(clientOptions);
   }

@@ -10,7 +10,7 @@ const services = [
 ];
 
 export default ModuleProvider(Modules.SEARCH, {
-  services: [AiSearchService]
+  services
 });
 
 export * from "./types";

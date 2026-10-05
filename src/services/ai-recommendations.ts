@@ -12,8 +12,6 @@ export default class AiRecommendationsService {
       clientOptions.credentials = options.credentials;
     } else if (options.keyFilename) {
       clientOptions.keyFilename = options.keyFilename;
-    } else {
-      clientOptions.fallback = true;
     }
     this.predictionClient = new PredictionServiceClient(clientOptions);
   }
