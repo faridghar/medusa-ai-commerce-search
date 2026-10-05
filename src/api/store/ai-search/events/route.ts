@@ -1,14 +1,21 @@
 import { MedusaRequest, MedusaResponse } from "@medusajs/framework/http";
+import AiUserEventsService from "../../../../services/ai-user-events";
 
 export const POST = async (
   req: MedusaRequest,
   res: MedusaResponse
 ) => {
-  const aiUserEventsService = req.scope.resolve("aiUserEventsService") as any;
-  const { userEvent } = req.body as any;
+  let aiUserEventsService: any;
+  try {
+    aiUserEventsService = req.scope.resolve("aiUserEventsService");
+  } catch {
+    aiUserEventsService = new AiUserEventsService({}, { projectId: process.env.GOOGLE_CLOUD_PROJECT_ID || "demo-project" } as any);
+  }
+  const body = (req.body || {}) as any;
+  const userEvent = body.userEvent || body;
 
-  if (!userEvent) {
-    return res.status(400).json({ error: "Missing required parameter: userEvent" });
+  if (!userEvent || !userEvent.eventType) {
+    return res.status(400).json({ error: "Missing required parameter: userEvent with eventType" });
   }
 
   try {
