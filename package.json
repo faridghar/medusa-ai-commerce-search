@@ -1,8 +1,12 @@
 {
   "name": "medusa-ai-commerce-search",
   "version": "1.0.0",
-  "description": "Google AI Commerce Search (formerly Retail API / Vertex AI Search for Retail) module provider for Medusa v2.",
-  "main": "index.js",
+  "main": "dist/index.js",
+  "module": "dist/index.mjs",
+  "types": "dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
   "scripts": {
     "test": "vitest run",
     "build": "tsup && tsc --emitDeclarationOnly"
