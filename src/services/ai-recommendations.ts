@@ -17,7 +17,8 @@ export default class AiRecommendationsService {
   }
 
   async getRecommendations(servingConfigId: string, userEvent: any) {
-    const servingConfig = `projects/${this.options_.projectId}/locations/${this.options_.location || "global"}/catalogs/${this.options_.catalogId || "default_catalog"}/servingConfigs/${servingConfigId}`;
+    const configName = this.options_.servingConfigs?.[servingConfigId] || servingConfigId;
+    const servingConfig = `projects/${this.options_.projectId}/locations/${this.options_.location || "global"}/catalogs/${this.options_.catalogId || "default_catalog"}/servingConfigs/${configName}`;
     
     const [response]: any = await this.predictionClient.predict({
       placement: servingConfig,

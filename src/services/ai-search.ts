@@ -19,6 +19,10 @@ export default class AiSearchService {
     this.productClient = new ProductServiceClient(clientOptions);
   }
 
+  getOptions(): AiSearchModuleOptions {
+    return this.options_;
+  }
+
   async createIndex(indexName: string, options: any): Promise<void> {
     // Indexes are catalogs/branches in Retail API, managed in GCP. No-op here.
   }
@@ -86,7 +90,8 @@ export default class AiSearchService {
   }
 
   async search(indexName: string, query: string, options: any): Promise<any> {
-    const placement = `projects/${this.options_.projectId}/locations/${this.options_.location || "global"}/catalogs/${this.options_.catalogId || "default_catalog"}/placements/default_search`;
+    const configName = this.options_.servingConfigs?.search || "default_search";
+    const placement = `projects/${this.options_.projectId}/locations/${this.options_.location || "global"}/catalogs/${this.options_.catalogId || "default_catalog"}/placements/${configName}`;
     
     const [response]: any = await this.searchClient.search({
       placement,
