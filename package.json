@@ -7,9 +7,12 @@
   "files": [
     "dist"
   ],
+  "workspaces": [
+    "packages/*"
+  ],
   "scripts": {
-    "test": "vitest run",
-    "build": "tsup && tsc --emitDeclarationOnly"
+    "test": "vitest run && npm --prefix packages/client test",
+    "build": "tsup && tsc --emitDeclarationOnly && npm --prefix packages/client run build"
   },
   "keywords": [],
   "author": "",

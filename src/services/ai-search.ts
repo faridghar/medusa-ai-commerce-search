@@ -1,12 +1,24 @@
 import { SearchServiceClient, ProductServiceClient } from "@google-cloud/retail";
 import { AiSearchModuleOptions } from "../types";
 
+interface PendingProductUpdate {
+  product: any;
+  resolvers: Array<() => void>;
+  rejecters: Array<(err: any) => void>;
+  timer?: NodeJS.Timeout;
+  inFlight: boolean;
+  retries: number;
+}
+
 export default class AiSearchService {
   static identifier = "google-ai-search";
   identifier = "google-ai-search";
   protected options_: AiSearchModuleOptions;
   protected searchClient: SearchServiceClient;
   protected productClient: ProductServiceClient;
+  private pendingUpdates = new Map<string, PendingProductUpdate>();
+  private lastUpdateTimestamps = new Map<string, number>();
+  private cleanupTimers = new Map<string, NodeJS.Timeout>();
 
   constructor(cradle: any = {}, options: AiSearchModuleOptions = {} as any) {
     this.options_ = options;
@@ -130,7 +142,7 @@ export default class AiSearchService {
       title: doc.title || doc.name || "Product",
       type: "PRIMARY",
       categories,
-      brands,
+      brands: brands.length > 0 ? brands : undefined,
       tags: rawTags.length > 0 ? rawTags : undefined,
       description: doc.description || undefined,
       uri: doc.handle ? `/products/${doc.handle}` : undefined,
@@ -183,7 +195,7 @@ export default class AiSearchService {
         type: "VARIANT",
         primaryProductId: doc.id,
         categories,
-        brands,
+        brands: brands.length > 0 ? brands : undefined,
         tags: rawTags.length > 0 ? rawTags : undefined,
         sizes: vSizes.length > 0 ? vSizes : undefined,
         colorInfo: vColors.length > 0 ? { colorFamilies: vColors, colors: vColors } : undefined,
@@ -203,8 +215,128 @@ export default class AiSearchService {
   }
 
   /**
+   * Coalesces and queues updates for a specific product ID.
+   * Debounces multiple updates arriving within the debounce window into a single atomic update.
+   * Guarantees at least 1100ms spacing between consecutive updateProduct calls to Google Retail API
+   * for the same product to respect the 1 update/sec limit.
+   */
+  protected queueProductUpdate(product: any): Promise<void> {
+    const productId = product.id || product.name;
+    const debounceMs = this.options_.updateDebounceMs ?? 1000;
+
+    return new Promise((resolve, reject) => {
+      let pending = this.pendingUpdates.get(productId);
+
+      if (pending) {
+        pending.product = product;
+        pending.resolvers.push(resolve);
+        pending.rejecters.push(reject);
+
+        if (!pending.inFlight && pending.timer) {
+          clearTimeout(pending.timer);
+          const lastTime = this.lastUpdateTimestamps.get(productId) || 0;
+          const timeSinceLast = Date.now() - lastTime;
+          const delay = Math.max(debounceMs, 1100 - timeSinceLast);
+          pending.timer = setTimeout(() => {
+            this.flushProductUpdate(productId);
+          }, delay);
+        }
+      } else {
+        const lastTime = this.lastUpdateTimestamps.get(productId) || 0;
+        const timeSinceLast = Date.now() - lastTime;
+        const delay = Math.max(debounceMs, 1100 - timeSinceLast);
+
+        pending = {
+          product,
+          resolvers: [resolve],
+          rejecters: [reject],
+          inFlight: false,
+          retries: 0,
+        };
+
+        pending.timer = setTimeout(() => {
+          this.flushProductUpdate(productId);
+        }, delay);
+
+        this.pendingUpdates.set(productId, pending);
+      }
+    });
+  }
+
+  protected async flushProductUpdate(productId: string): Promise<void> {
+    const pending = this.pendingUpdates.get(productId);
+    if (!pending) return;
+
+    const lastTime = this.lastUpdateTimestamps.get(productId) || 0;
+    const timeSinceLast = Date.now() - lastTime;
+    if (timeSinceLast < 1100) {
+      const waitRemaining = 1100 - timeSinceLast;
+      pending.timer = setTimeout(() => {
+        this.flushProductUpdate(productId);
+      }, waitRemaining);
+      return;
+    }
+
+    pending.inFlight = true;
+    pending.timer = undefined;
+
+    try {
+      await this.productClient.updateProduct({
+        product: pending.product,
+        allowMissing: true,
+      });
+
+      this.lastUpdateTimestamps.set(productId, Date.now());
+
+      const resolvers = [...pending.resolvers];
+      this.pendingUpdates.delete(productId);
+
+      for (const res of resolvers) {
+        res();
+      }
+
+      if (this.cleanupTimers.has(productId)) {
+        clearTimeout(this.cleanupTimers.get(productId)!);
+      }
+      this.cleanupTimers.set(
+        productId,
+        setTimeout(() => {
+          this.lastUpdateTimestamps.delete(productId);
+          this.cleanupTimers.delete(productId);
+        }, 30000)
+      );
+    } catch (err: any) {
+      const isRateLimit =
+        err.code === 8 ||
+        err.status === 8 ||
+        err.message?.includes("Too frequent update") ||
+        err.message?.includes("RESOURCE_EXHAUSTED");
+
+      if (isRateLimit && pending.retries < 3) {
+        pending.retries++;
+        pending.inFlight = false;
+        const backoffMs = Math.round(1200 * Math.pow(1.5, pending.retries - 1) + Math.random() * 500);
+        console.warn(
+          `[AI Commerce Search] Rate limit (429) hit for product ${productId}. Retrying in ${backoffMs}ms (attempt ${pending.retries}/3)...`
+        );
+        pending.timer = setTimeout(() => {
+          this.flushProductUpdate(productId);
+        }, backoffMs);
+        return;
+      }
+
+      const rejecters = [...pending.rejecters];
+      this.pendingUpdates.delete(productId);
+      for (const rej of rejecters) {
+        rej(err);
+      }
+    }
+  }
+
+  /**
    * Adds or updates documents in the AI Search index. This method performs an upsert operation.
-   * It includes retry logic for 'Too frequent update' errors.
+   * For bulk updates (>5 products), it uses importProducts with reconciliationMode INCREMENTAL.
+   * For smaller updates or event bursts, it coalesces and debounces updates per-product.
    * @param {string} indexName - The name of the index.
    * @param {any[]} documents - An array of documents to add or update.
    * @param {string} type - The type of documents (e.g., 'products', 'variants').
@@ -234,6 +366,10 @@ export default class AiSearchService {
       }
     }
 
+    if (allProducts.length === 0) {
+      return;
+    }
+
     if (allProducts.length > 5 && typeof this.productClient?.importProducts === "function") {
       try {
         const CHUNK_SIZE = 100;
@@ -246,35 +382,25 @@ export default class AiSearchService {
                 products: chunk,
               },
             },
+            reconciliationMode: "INCREMENTAL",
           });
           if (typeof operation?.promise === "function") {
-            await operation.promise();
+            const [response] = await operation.promise();
+            if (response?.errorSamples && response.errorSamples.length > 0) {
+              console.warn(
+                `[AI Commerce Search] importProducts completed with warnings:`,
+                response.errorSamples[0]?.message || response.errorSamples[0]
+              );
+            }
           }
         }
         return;
       } catch (err: any) {
-        console.warn("importProducts failed, falling back to individual updateProduct:", err.message);
+        console.warn("[AI Commerce Search] importProducts failed, falling back to coalesced individual updates:", err.message);
       }
     }
 
-    for (const product of allProducts) {
-      try {
-        await this.productClient.updateProduct({
-          product: product as any,
-          allowMissing: true,
-        });
-      } catch (err: any) {
-        if (err.code === 8 || err.message?.includes("Too frequent update")) {
-          await new Promise((resolve) => setTimeout(resolve, 1100));
-          await this.productClient.updateProduct({
-            product: product as any,
-            allowMissing: true,
-          });
-        } else {
-          throw err;
-        }
-      }
-    }
+    await Promise.all(allProducts.map((product) => this.queueProductUpdate(product)));
   }
 
   /**
@@ -291,12 +417,19 @@ export default class AiSearchService {
 
   /**
    * Deletes a single document from the AI Search index.
+   * Cancels any pending coalesced update for this document before deleting.
    * Handles `NOT_FOUND` errors gracefully.
    * @param {string} indexName - The name of the index.
    * @param {string} documentId - The ID of the document to delete.
    * @returns {Promise<void>}
    */
   async deleteDocument(indexName: string, documentId: string): Promise<void> {
+    const pending = this.pendingUpdates.get(documentId);
+    if (pending) {
+      if (pending.timer) clearTimeout(pending.timer);
+      this.pendingUpdates.delete(documentId);
+    }
+
     const name = `projects/${this.options_.projectId}/locations/${this.options_.location || "global"}/catalogs/${this.options_.catalogId || "default_catalog"}/branches/${this.options_.branchId || "0"}/products/${documentId}`;
     try {
       await this.productClient.deleteProduct({ name });
