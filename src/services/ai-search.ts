@@ -75,6 +75,133 @@ export default class AiSearchService {
     return {}; // No-op
   }
 
+  private sanitizeAttributeKey(key: string): string {
+    let clean = key.trim().replace(/[^a-zA-Z0-9_]/g, "_");
+    if (!clean) clean = "attr";
+    if (!/^[a-zA-Z0-9]/.test(clean)) clean = "a_" + clean;
+    return clean.slice(0, 128);
+  }
+
+  private transformProductAndVariants(doc: any, parent: string): any[] {
+    const rawCategories = doc.categories?.map((c: any) => (typeof c === "string" ? c : c?.name || c?.title)).filter(Boolean) || [];
+    const categories = rawCategories.length > 0 ? rawCategories : ["Default"];
+    const brands = doc.brand ? [doc.brand] : (doc.brands || []);
+    const rawTags = doc.tags?.map((t: any) => (typeof t === "string" ? t : t?.value)).filter(Boolean) || [];
+    
+    // Images
+    const rawImages = doc.images?.map((img: any) => (typeof img === "string" ? { uri: img } : { uri: img.url || img.uri })).filter((img: any) => Boolean(img.uri)) || [];
+    if (doc.thumbnail && !rawImages.some((i: any) => i.uri === doc.thumbnail)) {
+      rawImages.unshift({ uri: doc.thumbnail });
+    }
+
+    // Attributes for primary
+    const attributes: Record<string, any> = {};
+    if (doc.collection) {
+      const colTitle = typeof doc.collection === "string" ? doc.collection : doc.collection.title;
+      if (colTitle) {
+        attributes["collection"] = { text: [String(colTitle).slice(0, 256)] };
+      }
+    }
+    if (doc.handle) {
+      attributes["handle"] = { text: [String(doc.handle).slice(0, 256)] };
+    }
+
+    const variants = Array.isArray(doc.variants) ? doc.variants : [];
+    const hasInStock = variants.length === 0 
+      ? (doc.inventory_quantity === undefined || doc.inventory_quantity > 0)
+      : variants.some((v: any) => v.inventory_quantity === undefined || v.inventory_quantity > 0);
+
+    // Primary price
+    let primaryPrice: number | undefined = doc.price;
+    let primaryCurrency = doc.currency_code || "EUR";
+    if (primaryPrice === undefined && variants.length > 0) {
+      const prices = variants
+        .map((v: any) => v.prices?.[0]?.amount ?? v.price ?? v.calculated_price?.calculated_amount)
+        .filter((p: any) => typeof p === "number");
+      if (prices.length > 0) {
+        primaryPrice = Math.min(...prices);
+        primaryCurrency = (variants[0].prices?.[0]?.currency_code ?? variants[0].calculated_price?.currency_code ?? primaryCurrency).toUpperCase();
+      }
+    }
+
+    const primaryProduct: any = {
+      name: `${parent}/products/${doc.id}`,
+      id: doc.id,
+      title: doc.title || doc.name || "Product",
+      type: "PRIMARY",
+      categories,
+      brands,
+      tags: rawTags.length > 0 ? rawTags : undefined,
+      description: doc.description || undefined,
+      uri: doc.handle ? `/products/${doc.handle}` : undefined,
+      availability: hasInStock ? "IN_STOCK" : "OUT_OF_STOCK",
+      priceInfo: primaryPrice !== undefined ? { price: primaryPrice, currencyCode: primaryCurrency } : undefined,
+      images: rawImages.length > 0 ? rawImages : undefined,
+      attributes: Object.keys(attributes).length > 0 ? attributes : undefined,
+    };
+
+    const variantProducts: any[] = [];
+    for (const v of variants) {
+      const vSizes: string[] = [];
+      const vColors: string[] = [];
+      const vMaterials: string[] = [];
+      const vAttributes: Record<string, any> = { ...attributes };
+
+      if (Array.isArray(v.options)) {
+        for (const opt of v.options) {
+          const optTitle = (opt.option?.title || opt.title || "").trim().toLowerCase();
+          const optVal = String(opt.value || "").trim();
+          if (!optVal) continue;
+          if (optTitle === "size") vSizes.push(optVal);
+          else if (optTitle === "color") vColors.push(optVal);
+          else if (optTitle === "material") vMaterials.push(optVal);
+          else if (optTitle) {
+            vAttributes[this.sanitizeAttributeKey(optTitle)] = { text: [optVal.slice(0, 256)] };
+          }
+        }
+      } else if (v.options && typeof v.options === "object") {
+        for (const [key, val] of Object.entries(v.options)) {
+          const optTitle = key.trim().toLowerCase();
+          const optVal = String(val).trim();
+          if (!optVal) continue;
+          if (optTitle === "size") vSizes.push(optVal);
+          else if (optTitle === "color") vColors.push(optVal);
+          else if (optTitle === "material") vMaterials.push(optVal);
+          else {
+            vAttributes[this.sanitizeAttributeKey(optTitle)] = { text: [optVal.slice(0, 256)] };
+          }
+        }
+      }
+
+      const vPrice = v.prices?.[0]?.amount ?? v.price ?? v.calculated_price?.calculated_amount ?? primaryPrice;
+      const vCurrency = (v.prices?.[0]?.currency_code ?? v.calculated_price?.currency_code ?? primaryCurrency).toUpperCase();
+
+      const variantProduct: any = {
+        name: `${parent}/products/${v.id}`,
+        id: v.id,
+        title: `${doc.title || "Product"} - ${v.title || v.sku || v.id}`,
+        type: "VARIANT",
+        primaryProductId: doc.id,
+        categories,
+        brands,
+        tags: rawTags.length > 0 ? rawTags : undefined,
+        sizes: vSizes.length > 0 ? vSizes : undefined,
+        colorInfo: vColors.length > 0 ? { colorFamilies: vColors, colors: vColors } : undefined,
+        materials: vMaterials.length > 0 ? vMaterials : undefined,
+        attributes: Object.keys(vAttributes).length > 0 ? vAttributes : undefined,
+        availability: (v.inventory_quantity !== undefined && v.inventory_quantity <= 0) ? "OUT_OF_STOCK" : "IN_STOCK",
+        priceInfo: vPrice !== undefined ? { price: vPrice, currencyCode: vCurrency } : undefined,
+        images: rawImages.length > 0 ? rawImages : undefined,
+        uri: doc.handle ? `/products/${doc.handle}?variant=${v.id}` : undefined,
+        gtin: v.barcode || v.ean || v.upc || undefined,
+      };
+
+      variantProducts.push(variantProduct);
+    }
+
+    return [primaryProduct, ...variantProducts];
+  }
+
   /**
    * Adds or updates documents in the AI Search index. This method performs an upsert operation.
    * It includes retry logic for 'Too frequent update' errors.
@@ -86,24 +213,51 @@ export default class AiSearchService {
   async addDocuments(indexName: string, documents: any[], type: string): Promise<void> {
     const parent = `projects/${this.options_.projectId}/locations/${this.options_.location || "global"}/catalogs/${this.options_.catalogId || "default_catalog"}/branches/${this.options_.branchId || "0"}`;
     
+    const allProducts: any[] = [];
     for (const doc of documents) {
-      const rawCategories = doc.categories?.map((c: any) => (typeof c === "string" ? c : c?.name || c?.title)).filter(Boolean) || [];
-      const categories = rawCategories.length > 0 ? rawCategories : ["Default"];
-      const name = `${parent}/products/${doc.id}`;
+      if (type === "variants") {
+        const name = `${parent}/products/${doc.id}`;
+        const vPrice = doc.prices?.[0]?.amount ?? doc.price ?? doc.calculated_price?.calculated_amount;
+        const vCurrency = (doc.prices?.[0]?.currency_code ?? doc.calculated_price?.currency_code ?? "EUR").toUpperCase();
+        allProducts.push({
+          name,
+          id: doc.id,
+          title: doc.title || "Variant",
+          type: "VARIANT",
+          primaryProductId: doc.product_id,
+          availability: (doc.inventory_quantity !== undefined && doc.inventory_quantity <= 0) ? "OUT_OF_STOCK" : "IN_STOCK",
+          priceInfo: vPrice !== undefined ? { price: vPrice, currencyCode: vCurrency } : undefined,
+        });
+      } else {
+        const transformed = this.transformProductAndVariants(doc, parent);
+        allProducts.push(...transformed);
+      }
+    }
 
-      const product = {
-        name,
-        id: doc.id,
-        title: doc.title || doc.name || "Product",
-        type: type === "variants" ? "VARIANT" : "PRIMARY",
-        primaryProductId: type === "variants" ? doc.product_id : undefined,
-        categories,
-        brands: doc.brand ? [doc.brand] : (doc.brands || []),
-        description: doc.description || undefined,
-        availability: (doc.inventory_quantity !== undefined && doc.inventory_quantity <= 0) ? "OUT_OF_STOCK" : "IN_STOCK",
-        priceInfo: doc.price ? { price: doc.price, currencyCode: doc.currency_code || "USD" } : undefined,
-      };
+    if (allProducts.length > 5 && typeof this.productClient?.importProducts === "function") {
+      try {
+        const CHUNK_SIZE = 100;
+        for (let i = 0; i < allProducts.length; i += CHUNK_SIZE) {
+          const chunk = allProducts.slice(i, i + CHUNK_SIZE);
+          const [operation] = await this.productClient.importProducts({
+            parent,
+            inputConfig: {
+              productInlineSource: {
+                products: chunk,
+              },
+            },
+          });
+          if (typeof operation?.promise === "function") {
+            await operation.promise();
+          }
+        }
+        return;
+      } catch (err: any) {
+        console.warn("importProducts failed, falling back to individual updateProduct:", err.message);
+      }
+    }
 
+    for (const product of allProducts) {
       try {
         await this.productClient.updateProduct({
           product: product as any,

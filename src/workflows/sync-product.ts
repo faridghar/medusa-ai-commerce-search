@@ -10,7 +10,21 @@ const syncProductStep = createStep(
     // Fetch product
     const { data: products } = await query.graph({
       entity: "product",
-      fields: ["id", "title", "description", "categories.name", "tags.value", "variants.*"],
+      fields: [
+        "id",
+        "title",
+        "handle",
+        "description",
+        "thumbnail",
+        "images.url",
+        "categories.name",
+        "tags.value",
+        "collection.title",
+        "variants.*",
+        "variants.options.value",
+        "variants.options.option.title",
+        "variants.prices.*",
+      ],
       filters: { id: input.id }
     });
     
@@ -25,7 +39,15 @@ const syncProductStep = createStep(
       // Try fetch variant
       const { data: variants } = await query.graph({
         entity: "variant",
-        fields: ["id", "title", "product_id", "inventory_quantity", "price.*"],
+        fields: [
+          "id",
+          "title",
+          "product_id",
+          "inventory_quantity",
+          "options.value",
+          "options.option.title",
+          "prices.*",
+        ],
         filters: { id: input.id }
       });
       if (variants.length > 0) {
