@@ -7,7 +7,7 @@ export default class AiUserEventsService {
   protected options_: AiSearchModuleOptions;
   protected userEventClient: UserEventServiceClient;
 
-  constructor({}, options: AiSearchModuleOptions) {
+  constructor(cradle: any = {}, options: AiSearchModuleOptions) {
     this.options_ = options;
     const clientOptions: any = {};
     if (options.credentials) {
@@ -23,6 +23,12 @@ export default class AiUserEventsService {
     this.userEventClient = new UserEventServiceClient(clientOptions);
   }
 
+  /**
+   * Writes a user event to the Google Cloud Retail API.
+   * User events are used for personalization and recommendations.
+   * @param {object} userEvent - The user event object to write.
+   * @returns {Promise<object>} The response from the Retail API.
+   */
   async writeUserEvent(userEvent: any) {
     const parent = `projects/${this.options_.projectId}/locations/${this.options_.location || "global"}/catalogs/${this.options_.catalogId || "default_catalog"}`;
     const [response] = await this.userEventClient.writeUserEvent({

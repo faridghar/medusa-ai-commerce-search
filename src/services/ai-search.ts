@@ -75,6 +75,14 @@ export default class AiSearchService {
     return {}; // No-op
   }
 
+  /**
+   * Adds or updates documents in the AI Search index. This method performs an upsert operation.
+   * It includes retry logic for 'Too frequent update' errors.
+   * @param {string} indexName - The name of the index.
+   * @param {any[]} documents - An array of documents to add or update.
+   * @param {string} type - The type of documents (e.g., 'products', 'variants').
+   * @returns {Promise<void>}
+   */
   async addDocuments(indexName: string, documents: any[], type: string): Promise<void> {
     const parent = `projects/${this.options_.projectId}/locations/${this.options_.location || "global"}/catalogs/${this.options_.catalogId || "default_catalog"}/branches/${this.options_.branchId || "0"}`;
     
@@ -115,10 +123,25 @@ export default class AiSearchService {
     }
   }
 
+  /**
+   * Replaces documents in the AI Search index. This method delegates to `addDocuments`,
+   * effectively performing an upsert.
+   * @param {string} indexName - The name of the index.
+   * @param {any[]} documents - An array of documents to replace.
+   * @param {string} type - The type of documents.
+   * @returns {Promise<void>}
+   */
   async replaceDocuments(indexName: string, documents: any[], type: string): Promise<void> {
     await this.addDocuments(indexName, documents, type);
   }
 
+  /**
+   * Deletes a single document from the AI Search index.
+   * Handles `NOT_FOUND` errors gracefully.
+   * @param {string} indexName - The name of the index.
+   * @param {string} documentId - The ID of the document to delete.
+   * @returns {Promise<void>}
+   */
   async deleteDocument(indexName: string, documentId: string): Promise<void> {
     const name = `projects/${this.options_.projectId}/locations/${this.options_.location || "global"}/catalogs/${this.options_.catalogId || "default_catalog"}/branches/${this.options_.branchId || "0"}/products/${documentId}`;
     try {
@@ -136,6 +159,14 @@ export default class AiSearchService {
     console.warn("deleteAllDocuments is not directly supported by Google Cloud Retail API without branch deletion.");
   }
 
+  /**
+   * Performs a search query against the AI Search service.
+   * The logic for parsing the Google Retail API response has been enhanced to handle various result structures.
+   * @param {any} indexOrInput - Either the index name (string) or an object containing search parameters.
+   * @param {string} [query] - The search query string (if `indexOrInput` is an index name).
+   * @param {any} [options] - Options for the search, including pagination, filters, and visitorId.
+   * @returns {Promise<any>} - The search results, including hits, estimated total hits, and attribution token.
+   */
   async search(indexOrInput: any, query?: string, options?: any): Promise<any> {
     let q: string;
     let opts: any;

@@ -7,7 +7,7 @@ export default class AiRecommendationsService {
   protected options_: AiSearchModuleOptions;
   protected predictionClient: PredictionServiceClient;
 
-  constructor({}, options: AiSearchModuleOptions) {
+  constructor(cradle: any = {}, options: AiSearchModuleOptions) {
     this.options_ = options;
     const clientOptions: any = {};
     if (options.credentials) {
@@ -23,6 +23,12 @@ export default class AiRecommendationsService {
     this.predictionClient = new PredictionServiceClient(clientOptions);
   }
 
+  /**
+   * Retrieves product recommendations based on a serving configuration and user event.
+   * @param {string} servingConfigId - The ID of the serving configuration to use for recommendations (e.g., "frequently_bought_together").
+   * @param {object} userEvent - The user event data to base recommendations on.
+   * @returns {Promise<object>} An object containing recommendation results and an attribution token.
+   */
   async getRecommendations(servingConfigId: string, userEvent: any) {
     const configName = this.options_.servingConfigs?.[servingConfigId] || servingConfigId;
     const servingConfig = `projects/${this.options_.projectId}/locations/${this.options_.location || "global"}/catalogs/${this.options_.catalogId || "default_catalog"}/servingConfigs/${configName}`;
