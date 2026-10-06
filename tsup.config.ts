@@ -5,4 +5,5 @@ export default defineConfig({
   format: ["cjs", "esm"],
   dts: false,
   clean: true,
+  external: [/^@medusajs\/.*/, "awilix"],
 });

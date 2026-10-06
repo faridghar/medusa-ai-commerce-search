@@ -16,6 +16,11 @@ export default class AiSearchService {
     } else if (options?.keyFilename) {
       clientOptions.keyFilename = options.keyFilename;
     }
+    if (options?.apiEndpoint) {
+      clientOptions.apiEndpoint = options.apiEndpoint;
+    } else if (options?.location && options.location !== "global") {
+      clientOptions.apiEndpoint = `${options.location}-retail.googleapis.com`;
+    }
 
     this.searchClient = new SearchServiceClient(clientOptions);
     this.productClient = new ProductServiceClient(clientOptions);
@@ -70,57 +75,237 @@ export default class AiSearchService {
     return {}; // No-op
   }
 
+  private sanitizeAttributeKey(key: string): string {
+    let clean = key.trim().replace(/[^a-zA-Z0-9_]/g, "_");
+    if (!clean) clean = "attr";
+    if (!/^[a-zA-Z0-9]/.test(clean)) clean = "a_" + clean;
+    return clean.slice(0, 128);
+  }
+
+  private transformProductAndVariants(doc: any, parent: string): any[] {
+    const rawCategories = doc.categories?.map((c: any) => (typeof c === "string" ? c : c?.name || c?.title)).filter(Boolean) || [];
+    const categories = rawCategories.length > 0 ? rawCategories : ["Default"];
+    const brands = doc.brand ? [doc.brand] : (doc.brands || []);
+    const rawTags = doc.tags?.map((t: any) => (typeof t === "string" ? t : t?.value)).filter(Boolean) || [];
+    
+    // Images
+    const rawImages = doc.images?.map((img: any) => (typeof img === "string" ? { uri: img } : { uri: img.url || img.uri })).filter((img: any) => Boolean(img.uri)) || [];
+    if (doc.thumbnail && !rawImages.some((i: any) => i.uri === doc.thumbnail)) {
+      rawImages.unshift({ uri: doc.thumbnail });
+    }
+
+    // Attributes for primary
+    const attributes: Record<string, any> = {};
+    if (doc.collection) {
+      const colTitle = typeof doc.collection === "string" ? doc.collection : doc.collection.title;
+      if (colTitle) {
+        attributes["collection"] = { text: [String(colTitle).slice(0, 256)] };
+      }
+    }
+    if (doc.handle) {
+      attributes["handle"] = { text: [String(doc.handle).slice(0, 256)] };
+    }
+
+    const variants = Array.isArray(doc.variants) ? doc.variants : [];
+    const hasInStock = variants.length === 0 
+      ? (doc.inventory_quantity === undefined || doc.inventory_quantity > 0)
+      : variants.some((v: any) => v.inventory_quantity === undefined || v.inventory_quantity > 0);
+
+    // Primary price
+    let primaryPrice: number | undefined = doc.price;
+    let primaryCurrency = doc.currency_code || "EUR";
+    if (primaryPrice === undefined && variants.length > 0) {
+      const prices = variants
+        .map((v: any) => v.prices?.[0]?.amount ?? v.price ?? v.calculated_price?.calculated_amount)
+        .filter((p: any) => typeof p === "number");
+      if (prices.length > 0) {
+        primaryPrice = Math.min(...prices);
+        primaryCurrency = (variants[0].prices?.[0]?.currency_code ?? variants[0].calculated_price?.currency_code ?? primaryCurrency).toUpperCase();
+      }
+    }
+
+    const primaryProduct: any = {
+      name: `${parent}/products/${doc.id}`,
+      id: doc.id,
+      title: doc.title || doc.name || "Product",
+      type: "PRIMARY",
+      categories,
+      brands,
+      tags: rawTags.length > 0 ? rawTags : undefined,
+      description: doc.description || undefined,
+      uri: doc.handle ? `/products/${doc.handle}` : undefined,
+      availability: hasInStock ? "IN_STOCK" : "OUT_OF_STOCK",
+      priceInfo: primaryPrice !== undefined ? { price: primaryPrice, currencyCode: primaryCurrency } : undefined,
+      images: rawImages.length > 0 ? rawImages : undefined,
+      attributes: Object.keys(attributes).length > 0 ? attributes : undefined,
+    };
+
+    const variantProducts: any[] = [];
+    for (const v of variants) {
+      const vSizes: string[] = [];
+      const vColors: string[] = [];
+      const vMaterials: string[] = [];
+      const vAttributes: Record<string, any> = { ...attributes };
+
+      if (Array.isArray(v.options)) {
+        for (const opt of v.options) {
+          const optTitle = (opt.option?.title || opt.title || "").trim().toLowerCase();
+          const optVal = String(opt.value || "").trim();
+          if (!optVal) continue;
+          if (optTitle === "size") vSizes.push(optVal);
+          else if (optTitle === "color") vColors.push(optVal);
+          else if (optTitle === "material") vMaterials.push(optVal);
+          else if (optTitle) {
+            vAttributes[this.sanitizeAttributeKey(optTitle)] = { text: [optVal.slice(0, 256)] };
+          }
+        }
+      } else if (v.options && typeof v.options === "object") {
+        for (const [key, val] of Object.entries(v.options)) {
+          const optTitle = key.trim().toLowerCase();
+          const optVal = String(val).trim();
+          if (!optVal) continue;
+          if (optTitle === "size") vSizes.push(optVal);
+          else if (optTitle === "color") vColors.push(optVal);
+          else if (optTitle === "material") vMaterials.push(optVal);
+          else {
+            vAttributes[this.sanitizeAttributeKey(optTitle)] = { text: [optVal.slice(0, 256)] };
+          }
+        }
+      }
+
+      const vPrice = v.prices?.[0]?.amount ?? v.price ?? v.calculated_price?.calculated_amount ?? primaryPrice;
+      const vCurrency = (v.prices?.[0]?.currency_code ?? v.calculated_price?.currency_code ?? primaryCurrency).toUpperCase();
+
+      const variantProduct: any = {
+        name: `${parent}/products/${v.id}`,
+        id: v.id,
+        title: `${doc.title || "Product"} - ${v.title || v.sku || v.id}`,
+        type: "VARIANT",
+        primaryProductId: doc.id,
+        categories,
+        brands,
+        tags: rawTags.length > 0 ? rawTags : undefined,
+        sizes: vSizes.length > 0 ? vSizes : undefined,
+        colorInfo: vColors.length > 0 ? { colorFamilies: vColors, colors: vColors } : undefined,
+        materials: vMaterials.length > 0 ? vMaterials : undefined,
+        attributes: Object.keys(vAttributes).length > 0 ? vAttributes : undefined,
+        availability: (v.inventory_quantity !== undefined && v.inventory_quantity <= 0) ? "OUT_OF_STOCK" : "IN_STOCK",
+        priceInfo: vPrice !== undefined ? { price: vPrice, currencyCode: vCurrency } : undefined,
+        images: rawImages.length > 0 ? rawImages : undefined,
+        uri: doc.handle ? `/products/${doc.handle}?variant=${v.id}` : undefined,
+        gtin: v.barcode || v.ean || v.upc || undefined,
+      };
+
+      variantProducts.push(variantProduct);
+    }
+
+    return [primaryProduct, ...variantProducts];
+  }
+
+  /**
+   * Adds or updates documents in the AI Search index. This method performs an upsert operation.
+   * It includes retry logic for 'Too frequent update' errors.
+   * @param {string} indexName - The name of the index.
+   * @param {any[]} documents - An array of documents to add or update.
+   * @param {string} type - The type of documents (e.g., 'products', 'variants').
+   * @returns {Promise<void>}
+   */
   async addDocuments(indexName: string, documents: any[], type: string): Promise<void> {
     const parent = `projects/${this.options_.projectId}/locations/${this.options_.location || "global"}/catalogs/${this.options_.catalogId || "default_catalog"}/branches/${this.options_.branchId || "0"}`;
     
-    // Process in batches if necessary, but here we just loop and add
+    const allProducts: any[] = [];
     for (const doc of documents) {
-      const product = {
-        id: doc.id,
-        title: doc.title,
-        type: type === "variants" ? "VARIANT" : "PRIMARY",
-        primaryProductId: type === "variants" ? doc.product_id : undefined,
-        categories: doc.categories?.map((c: any) => c.name) || [],
-        brands: doc.brand ? [doc.brand] : [],
-        description: doc.description,
-        availability: doc.inventory_quantity > 0 ? "IN_STOCK" : "OUT_OF_STOCK",
-        priceInfo: doc.price ? { price: doc.price, currencyCode: doc.currency_code || "USD" } : undefined,
-      };
+      if (type === "variants") {
+        const name = `${parent}/products/${doc.id}`;
+        const vPrice = doc.prices?.[0]?.amount ?? doc.price ?? doc.calculated_price?.calculated_amount;
+        const vCurrency = (doc.prices?.[0]?.currency_code ?? doc.calculated_price?.currency_code ?? "EUR").toUpperCase();
+        allProducts.push({
+          name,
+          id: doc.id,
+          title: doc.title || "Variant",
+          type: "VARIANT",
+          primaryProductId: doc.product_id,
+          availability: (doc.inventory_quantity !== undefined && doc.inventory_quantity <= 0) ? "OUT_OF_STOCK" : "IN_STOCK",
+          priceInfo: vPrice !== undefined ? { price: vPrice, currencyCode: vCurrency } : undefined,
+        });
+      } else {
+        const transformed = this.transformProductAndVariants(doc, parent);
+        allProducts.push(...transformed);
+      }
+    }
 
-      await this.productClient.createProduct({
-        parent,
-        product: product as any,
-        productId: doc.id
-      });
+    if (allProducts.length > 5 && typeof this.productClient?.importProducts === "function") {
+      try {
+        const CHUNK_SIZE = 100;
+        for (let i = 0; i < allProducts.length; i += CHUNK_SIZE) {
+          const chunk = allProducts.slice(i, i + CHUNK_SIZE);
+          const [operation] = await this.productClient.importProducts({
+            parent,
+            inputConfig: {
+              productInlineSource: {
+                products: chunk,
+              },
+            },
+          });
+          if (typeof operation?.promise === "function") {
+            await operation.promise();
+          }
+        }
+        return;
+      } catch (err: any) {
+        console.warn("importProducts failed, falling back to individual updateProduct:", err.message);
+      }
+    }
+
+    for (const product of allProducts) {
+      try {
+        await this.productClient.updateProduct({
+          product: product as any,
+          allowMissing: true,
+        });
+      } catch (err: any) {
+        if (err.code === 8 || err.message?.includes("Too frequent update")) {
+          await new Promise((resolve) => setTimeout(resolve, 1100));
+          await this.productClient.updateProduct({
+            product: product as any,
+            allowMissing: true,
+          });
+        } else {
+          throw err;
+        }
+      }
     }
   }
 
+  /**
+   * Replaces documents in the AI Search index. This method delegates to `addDocuments`,
+   * effectively performing an upsert.
+   * @param {string} indexName - The name of the index.
+   * @param {any[]} documents - An array of documents to replace.
+   * @param {string} type - The type of documents.
+   * @returns {Promise<void>}
+   */
   async replaceDocuments(indexName: string, documents: any[], type: string): Promise<void> {
-    for (const doc of documents) {
-      const name = `projects/${this.options_.projectId}/locations/${this.options_.location || "global"}/catalogs/${this.options_.catalogId || "default_catalog"}/branches/${this.options_.branchId || "0"}/products/${doc.id}`;
-      
-      const product = {
-        name,
-        id: doc.id,
-        title: doc.title,
-        type: type === "variants" ? "VARIANT" : "PRIMARY",
-        primaryProductId: type === "variants" ? doc.product_id : undefined,
-        categories: doc.categories?.map((c: any) => c.name) || [],
-        brands: doc.brand ? [doc.brand] : [],
-        description: doc.description,
-        availability: doc.inventory_quantity > 0 ? "IN_STOCK" : "OUT_OF_STOCK",
-        priceInfo: doc.price ? { price: doc.price, currencyCode: doc.currency_code || "USD" } : undefined,
-      };
-
-      await this.productClient.updateProduct({
-        product: product as any
-      });
-    }
+    await this.addDocuments(indexName, documents, type);
   }
 
+  /**
+   * Deletes a single document from the AI Search index.
+   * Handles `NOT_FOUND` errors gracefully.
+   * @param {string} indexName - The name of the index.
+   * @param {string} documentId - The ID of the document to delete.
+   * @returns {Promise<void>}
+   */
   async deleteDocument(indexName: string, documentId: string): Promise<void> {
     const name = `projects/${this.options_.projectId}/locations/${this.options_.location || "global"}/catalogs/${this.options_.catalogId || "default_catalog"}/branches/${this.options_.branchId || "0"}/products/${documentId}`;
-    await this.productClient.deleteProduct({ name });
+    try {
+      await this.productClient.deleteProduct({ name });
+    } catch (err: any) {
+      if (err.code === 5 || err.message?.includes("NOT_FOUND")) {
+        return;
+      }
+      throw err;
+    }
   }
 
   async deleteAllDocuments(indexName: string): Promise<void> {
@@ -128,35 +313,88 @@ export default class AiSearchService {
     console.warn("deleteAllDocuments is not directly supported by Google Cloud Retail API without branch deletion.");
   }
 
+  /**
+   * Performs a search query against the AI Search service.
+   * The logic for parsing the Google Retail API response has been enhanced to handle various result structures.
+   * @param {any} indexOrInput - Either the index name (string) or an object containing search parameters.
+   * @param {string} [query] - The search query string (if `indexOrInput` is an index name).
+   * @param {any} [options] - Options for the search, including pagination, filters, and visitorId.
+   * @returns {Promise<any>} - The search results, including hits, estimated total hits, and attribution token.
+   */
   async search(indexOrInput: any, query?: string, options?: any): Promise<any> {
     let q: string;
     let opts: any;
 
-    if (typeof indexOrInput === "object" && indexOrInput !== null && ("q" in indexOrInput || "index" in indexOrInput)) {
-      q = indexOrInput.q || "";
-      opts = indexOrInput.options || {};
+    if (typeof indexOrInput === "object" && indexOrInput !== null) {
+      q = indexOrInput.q ?? indexOrInput.query ?? indexOrInput.filters?.q ?? query ?? "";
+      opts = indexOrInput.options ?? indexOrInput.search_options ?? options ?? {};
+      if (indexOrInput.pagination) {
+        opts.limit = opts.limit ?? indexOrInput.pagination.take;
+        opts.offset = opts.offset ?? indexOrInput.pagination.skip;
+      }
     } else {
       q = query || "";
       opts = options || {};
     }
 
     const configName = this.options_?.servingConfigs?.search || "default_search";
-    const placement = `projects/${this.options_?.projectId}/locations/${this.options_?.location || "global"}/catalogs/${this.options_?.catalogId || "default_catalog"}/placements/${configName}`;
+    const placement = `projects/${this.options_?.projectId}/locations/${this.options_?.location || "global"}/catalogs/${this.options_?.catalogId || "default_catalog"}/servingConfigs/${configName}`;
     
     try {
-      const [response]: any = await this.searchClient.search({
-        placement,
-        query: q,
-        visitorId: opts.visitorId || "default-visitor",
-        pageSize: opts.limit || 20,
-        offset: opts.offset || 0,
-        filter: opts.filter || "",
+      const [results, , rawResponse]: any = await this.searchClient.search(
+        {
+          placement,
+          query: q,
+          visitorId: opts.visitorId || "default-visitor",
+          pageSize: opts.limit || opts.take || 20,
+          offset: opts.offset || opts.skip || 0,
+          filter: opts.filter || "",
+        },
+        { autoPaginate: false }
+      );
+
+      let items: any[];
+      let totalHits: number;
+      let token: string = "";
+
+      if (rawResponse) {
+        items = Array.isArray(results) ? results : (rawResponse.results || []);
+        totalHits = rawResponse.totalSize ?? items.length;
+        token = rawResponse.attributionToken || "";
+      } else if (results && typeof results === "object") {
+        if (Array.isArray(results)) {
+          if (results.length === 1 && results[0] && typeof results[0] === "object" && ("attributionToken" in results[0] || "results" in results[0])) {
+            items = results[0].results || [];
+            totalHits = results[0].totalSize ?? items.length;
+            token = results[0].attributionToken || "";
+          } else {
+            items = results;
+            totalHits = results.length;
+          }
+        } else {
+          items = (results as any).results || [];
+          totalHits = (results as any).totalSize ?? items.length;
+          token = (results as any).attributionToken || "";
+        }
+      } else {
+        items = [];
+        totalHits = 0;
+      }
+
+      const hits = items.map((r: any) => {
+        const product = r.product || r;
+        const productId = r.id || product.id || product.name?.split("/").pop() || "";
+        return {
+          ...product,
+          document: product,
+          id: productId,
+        };
       });
 
       return {
-        hits: response.results?.map((r: any) => r.product) || [],
-        estimatedTotalHits: response.totalSize || 0,
-        attributionToken: response.attributionToken,
+        hits,
+        estimatedTotalHits: totalHits,
+        attributionToken: token,
       };
     } catch (err: any) {
       if (err.message?.includes("PERMISSION_DENIED") || err.message?.includes("UNAUTHENTICATED") || err.message?.includes("NOT_FOUND")) {

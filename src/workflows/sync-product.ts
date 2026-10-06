@@ -10,29 +10,63 @@ const syncProductStep = createStep(
     // Fetch product
     const { data: products } = await query.graph({
       entity: "product",
-      fields: ["id", "title", "description", "categories.name", "tags.value", "variants.*"],
+      fields: [
+        "id",
+        "title",
+        "handle",
+        "description",
+        "thumbnail",
+        "images.url",
+        "categories.name",
+        "tags.value",
+        "collection.title",
+        "variants.*",
+        "variants.options.value",
+        "variants.options.option.title",
+        "variants.prices.*",
+      ],
       filters: { id: input.id }
     });
     
     if (products.length > 0) {
-      await searchService.replaceDocuments("default", products, "products");
+      if (typeof searchService.upsertDocuments === "function") {
+        await searchService.upsertDocuments({ index: "product", documents: products });
+      } else if (typeof searchService.replaceDocuments === "function") {
+        await searchService.replaceDocuments("default", products, "products");
+      }
     } else {
       // It might be a variant id or deleted
       // Try fetch variant
       const { data: variants } = await query.graph({
         entity: "variant",
-        fields: ["id", "title", "product_id", "inventory_quantity", "price.*"],
+        fields: [
+          "id",
+          "title",
+          "product_id",
+          "inventory_quantity",
+          "options.value",
+          "options.option.title",
+          "prices.*",
+        ],
         filters: { id: input.id }
       });
       if (variants.length > 0) {
-         await searchService.replaceDocuments("default", variants, "variants");
+        if (typeof searchService.upsertDocuments === "function") {
+          await searchService.upsertDocuments({ index: "product", documents: variants });
+        } else if (typeof searchService.replaceDocuments === "function") {
+          await searchService.replaceDocuments("default", variants, "variants");
+        }
       } else {
-         // Not found, assume deleted
-         try {
-           await searchService.deleteDocument("default", input.id);
-         } catch (e) {
-           console.warn(`Could not delete document ${input.id}`);
-         }
+        // Not found, assume deleted
+        try {
+          if (typeof searchService.deleteDocuments === "function") {
+            await searchService.deleteDocuments({ index: "product", filters: { id: [input.id] } });
+          } else if (typeof searchService.deleteDocument === "function") {
+            await searchService.deleteDocument("default", input.id);
+          }
+        } catch (e) {
+          console.warn(`Could not delete document ${input.id}`);
+        }
       }
     }
 

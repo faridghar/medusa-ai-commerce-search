@@ -8,7 +8,7 @@ export default async function productUpdateHandler({
   container,
 }: SubscriberArgs<{ id: string }>) {
   const searchService = container.resolve(Modules.SEARCH) as any;
-  const options = searchService.getOptions();
+  const options = typeof searchService?.getOptions === "function" ? searchService.getOptions() : {};
 
   if (name === "product.created" && options.eventToggles?.disableProductCreated) return;
   if (name === "product.updated" && options.eventToggles?.disableProductUpdated) return;

@@ -10,24 +10,32 @@ const importCatalogStep = createStep(
     // Fetch products
     const { data: products } = await query.graph({
       entity: "product",
-      fields: ["id", "title", "description", "categories.name", "tags.value", "variants.*"]
+      fields: [
+        "id",
+        "title",
+        "handle",
+        "description",
+        "thumbnail",
+        "images.url",
+        "categories.name",
+        "tags.value",
+        "collection.title",
+        "variants.*",
+        "variants.options.value",
+        "variants.options.option.title",
+        "variants.prices.*",
+      ],
     });
     
     if (products.length > 0) {
-      await searchService.addDocuments("default", products, "products");
-    }
-    
-    // Fetch variants
-    const { data: variants } = await query.graph({
-      entity: "variant",
-      fields: ["id", "title", "product_id", "inventory_quantity", "price.*"]
-    });
-
-    if (variants.length > 0) {
-      await searchService.addDocuments("default", variants, "variants");
+      if (typeof searchService.upsertDocuments === "function") {
+        await searchService.upsertDocuments({ index: "product", documents: products });
+      } else if (typeof searchService.addDocuments === "function") {
+        await searchService.addDocuments("product", products, "products");
+      }
     }
 
-    return new StepResponse({ status: "completed", products: products.length, variants: variants.length });
+    return new StepResponse({ status: "completed", products: products.length });
   }
 );
 
