@@ -312,12 +312,18 @@ export default class AiSearchService {
         err.message?.includes("Too frequent update") ||
         err.message?.includes("RESOURCE_EXHAUSTED");
 
-      if (isRateLimit && pending.retries < 3) {
+      const isPrimaryNotFound =
+        (err.code === 3 || err.status === 3) &&
+        err.message?.includes("cannot be found");
+
+      if ((isRateLimit || isPrimaryNotFound) && pending.retries < 3) {
         pending.retries++;
         pending.inFlight = false;
-        const backoffMs = Math.round(1200 * Math.pow(1.5, pending.retries - 1) + Math.random() * 500);
+        const backoffMs = isRateLimit
+          ? Math.round(1200 * Math.pow(1.5, pending.retries - 1) + Math.random() * 500)
+          : 1500;
         console.warn(
-          `[AI Commerce Search] Rate limit (429) hit for product ${productId}. Retrying in ${backoffMs}ms (attempt ${pending.retries}/3)...`
+          `[AI Commerce Search] ${isRateLimit ? "Rate limit (429)" : "Primary product pending propagation"} for product ${productId}. Retrying in ${backoffMs}ms (attempt ${pending.retries}/3)...`
         );
         pending.timer = setTimeout(() => {
           this.flushProductUpdate(productId);
@@ -337,6 +343,7 @@ export default class AiSearchService {
    * Adds or updates documents in the AI Search index. This method performs an upsert operation.
    * For bulk updates (>5 products), it uses importProducts with reconciliationMode INCREMENTAL.
    * For smaller updates or event bursts, it coalesces and debounces updates per-product.
+   * Primary products are always upserted before their child variants so primaryProductId resolves.
    * @param {string} indexName - The name of the index.
    * @param {any[]} documents - An array of documents to add or update.
    * @param {string} type - The type of documents (e.g., 'products', 'variants').
@@ -400,7 +407,18 @@ export default class AiSearchService {
       }
     }
 
-    await Promise.all(allProducts.map((product) => this.queueProductUpdate(product)));
+    const primaries = allProducts.filter((p) => p.type === "PRIMARY");
+    const variants = allProducts.filter((p) => p.type !== "PRIMARY");
+
+    // Upsert primary products first to ensure the parent entity exists in Retail API
+    if (primaries.length > 0) {
+      await Promise.all(primaries.map((product) => this.queueProductUpdate(product)));
+    }
+
+    // Then upsert variant products so primaryProductId is guaranteed to exist
+    if (variants.length > 0) {
+      await Promise.all(variants.map((product) => this.queueProductUpdate(product)));
+    }
   }
 
   /**
@@ -418,6 +436,7 @@ export default class AiSearchService {
   /**
    * Deletes a single document from the AI Search index.
    * Cancels any pending coalesced update for this document before deleting.
+   * For PRIMARY products, cascades deletion to child variants first to satisfy Retail API constraints.
    * Handles `NOT_FOUND` errors gracefully.
    * @param {string} indexName - The name of the index.
    * @param {string} documentId - The ID of the document to delete.
@@ -430,12 +449,56 @@ export default class AiSearchService {
       this.pendingUpdates.delete(documentId);
     }
 
-    const name = `projects/${this.options_.projectId}/locations/${this.options_.location || "global"}/catalogs/${this.options_.catalogId || "default_catalog"}/branches/${this.options_.branchId || "0"}/products/${documentId}`;
+    const branch = `projects/${this.options_.projectId}/locations/${this.options_.location || "global"}/catalogs/${this.options_.catalogId || "default_catalog"}/branches/${this.options_.branchId || "0"}`;
+    const name = `${branch}/products/${documentId}`;
+
     try {
+      // First, inspect if this product exists and has child variants that must be deleted first
+      try {
+        const [existing] = await this.productClient.getProduct({ name });
+        if (existing?.variants && existing.variants.length > 0) {
+          for (const variant of existing.variants) {
+            const vId = variant.id || variant.name?.split("/").pop();
+            if (vId) {
+              const vPending = this.pendingUpdates.get(vId);
+              if (vPending) {
+                if (vPending.timer) clearTimeout(vPending.timer);
+                this.pendingUpdates.delete(vId);
+              }
+            }
+            try {
+              const vName = variant.name || `${branch}/products/${vId}`;
+              await this.productClient.deleteProduct({ name: vName });
+            } catch (vErr: any) {
+              if (vErr.code !== 5 && !vErr.message?.includes("NOT_FOUND")) {
+                console.warn(`[AI Commerce Search] Failed to delete child variant ${variant.name}:`, vErr.message);
+              }
+            }
+          }
+        }
+      } catch (getErr: any) {
+        if (getErr.code === 5 || getErr.message?.includes("NOT_FOUND")) {
+          return;
+        }
+      }
+
       await this.productClient.deleteProduct({ name });
     } catch (err: any) {
       if (err.code === 5 || err.message?.includes("NOT_FOUND")) {
         return;
+      }
+      // If error indicates remaining variants (e.g. race condition), parse and delete them
+      if ((err.code === 3 || err.status === 3) && err.message?.includes("has variants:")) {
+        const matches = err.message.match(/projects\/[^,\]\s]+/g);
+        if (matches && matches.length > 0) {
+          for (const variantName of matches) {
+            try {
+              await this.productClient.deleteProduct({ name: variantName });
+            } catch (e) {}
+          }
+          await this.productClient.deleteProduct({ name });
+          return;
+        }
       }
       throw err;
     }
