@@ -43,4 +43,10 @@ export interface AiSearchModuleOptions {
     disableProductUpdated?: boolean;
     disableProductDeleted?: boolean;
   };
+  /**
+   * Coalesce / debounce delay in milliseconds for individual product updates.
+   * Debounces bursts of updateProduct calls for the same product to respect Google Cloud Retail API's 1 update/sec limit.
+   * Defaults to 1000ms.
+   */
+  updateDebounceMs?: number;
 }
