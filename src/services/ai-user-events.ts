@@ -31,6 +31,20 @@ export default class AiUserEventsService {
    */
   async writeUserEvent(userEvent: any) {
     const parent = `projects/${this.options_.projectId}/locations/${this.options_.location || "global"}/catalogs/${this.options_.catalogId || "default_catalog"}`;
+    
+    // Google Cloud Retail protobuf expects Int32Value ({ value: number }) for ProductDetail.quantity
+    if (Array.isArray(userEvent?.productDetails)) {
+      userEvent.productDetails = userEvent.productDetails.map((pd: any) => {
+        if (typeof pd.quantity === "number") {
+          return {
+            ...pd,
+            quantity: { value: pd.quantity },
+          };
+        }
+        return pd;
+      });
+    }
+
     const [response] = await this.userEventClient.writeUserEvent({
       parent,
       userEvent
