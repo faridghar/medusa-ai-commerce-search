@@ -27,9 +27,15 @@ The module can be configured with the following options:
 - **Product Catalog Ingestion**:
   - Initial bulk import via direct inline batch API upload.
   - Real-time incremental streaming updates via Medusa v2 event subscribers.
+  - Enhanced category handling to generate hierarchical breadcrumbs for improved search relevance.
+  - Enriched product data with collection attributes (`collection`, `collection_id`, `collection_handle`) for better filtering and categorization.
 - **User Event Tracking**:
   - Store API endpoint for storefront browsing, search impression/click-throughs, and cart events.
   - Automated server-side event subscribers for order placement and conversion tracking.
+- **Options to Attributes Mapping (Admin UI)**:
+  - Provides a dedicated settings page in the Medusa Admin console (`/admin/settings/ai-search`) to map Medusa product options (e.g., "size", "color") to Google Retail API system attributes (`sizes`, `colorInfo`, `materials`, `patterns`, `conditions`, `brands`) or custom attributes (`attributes.<custom_key>`), or to ignore them.
+  - Backing API routes (`GET` and `POST /admin/ai-search/options-mapping`) are available to read and persist this mapping in Medusa store metadata.
+  - This mapping is dynamically applied during product and variant indexing to ensure accurate representation in the AI Commerce Search catalog.
 
 ### Limitations
 - `deleteAllDocuments` is not directly supported by Google Cloud Retail API without branch deletion. This operation will log a warning and perform no action.
