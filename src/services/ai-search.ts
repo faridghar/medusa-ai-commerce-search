@@ -14,6 +14,7 @@ export default class AiSearchService {
   static identifier = "google-ai-search";
   identifier = "google-ai-search";
   protected options_: AiSearchModuleOptions;
+  protected query_: any;
   protected searchClient: SearchServiceClient;
   protected productClient: ProductServiceClient;
   private pendingUpdates = new Map<string, PendingProductUpdate>();
@@ -22,6 +23,7 @@ export default class AiSearchService {
 
   constructor(cradle: any = {}, options: AiSearchModuleOptions = {} as any) {
     this.options_ = options;
+    this.query_ = cradle.query;
     const clientOptions: any = {};
     if (options?.credentials) {
       clientOptions.credentials = options.credentials;
@@ -87,6 +89,31 @@ export default class AiSearchService {
     return {}; // No-op
   }
 
+  private buildCategoryBreadcrumbs(categories: any[]): string[] {
+    if (!categories || !categories.length) return ["Default"];
+    
+    const breadcrumbs: string[] = [];
+    for (const c of categories) {
+      if (typeof c === "string") {
+        breadcrumbs.push(c);
+        continue;
+      }
+      
+      const path: string[] = [];
+      let current = c;
+      while (current) {
+        if (current.name) {
+          path.unshift(current.name);
+        }
+        current = current.parent_category;
+      }
+      if (path.length > 0) {
+        breadcrumbs.push(path.join(" > "));
+      }
+    }
+    return breadcrumbs.length > 0 ? breadcrumbs : ["Default"];
+  }
+
   private sanitizeAttributeKey(key: string): string {
     let clean = key.trim().replace(/[^a-zA-Z0-9_]/g, "_");
     if (!clean) clean = "attr";
@@ -94,9 +121,8 @@ export default class AiSearchService {
     return clean.slice(0, 128);
   }
 
-  private transformProductAndVariants(doc: any, parent: string): any[] {
-    const rawCategories = doc.categories?.map((c: any) => (typeof c === "string" ? c : c?.name || c?.title)).filter(Boolean) || [];
-    const categories = rawCategories.length > 0 ? rawCategories : ["Default"];
+  private transformProductAndVariants(doc: any, parent: string, optionsMapping: Record<string, string> = {}): any[] {
+    const categories = this.buildCategoryBreadcrumbs(doc.categories);
     const brands = doc.brand ? [doc.brand] : (doc.brands || []);
     const rawTags = doc.tags?.map((t: any) => (typeof t === "string" ? t : t?.value)).filter(Boolean) || [];
     
@@ -113,6 +139,17 @@ export default class AiSearchService {
       if (colTitle) {
         attributes["collection"] = { text: [String(colTitle).slice(0, 256)] };
       }
+      const colId = typeof doc.collection === "string" ? doc.collection : doc.collection.id;
+      if (colId) {
+        attributes["collection_id"] = { text: [String(colId).slice(0, 256)] };
+      }
+      const colHandle = typeof doc.collection === "string" ? undefined : doc.collection.handle;
+      if (colHandle) {
+        attributes["collection_handle"] = { text: [String(colHandle).slice(0, 256)] };
+      }
+    }
+    if (!attributes["collection_id"] && doc.collection_id) {
+       attributes["collection_id"] = { text: [String(doc.collection_id).slice(0, 256)] };
     }
     if (doc.handle) {
       attributes["handle"] = { text: [String(doc.handle).slice(0, 256)] };
@@ -159,29 +196,52 @@ export default class AiSearchService {
       const vMaterials: string[] = [];
       const vAttributes: Record<string, any> = { ...attributes };
 
-      if (Array.isArray(v.options)) {
-        for (const opt of v.options) {
-          const optTitle = (opt.option?.title || opt.title || "").trim().toLowerCase();
-          const optVal = String(opt.value || "").trim();
-          if (!optVal) continue;
-          if (optTitle === "size") vSizes.push(optVal);
-          else if (optTitle === "color") vColors.push(optVal);
-          else if (optTitle === "material") vMaterials.push(optVal);
-          else if (optTitle) {
-            vAttributes[this.sanitizeAttributeKey(optTitle)] = { text: [optVal.slice(0, 256)] };
+      const vPatterns: string[] = [];
+      const vConditions: string[] = [];
+      const vBrands: string[] = [...(brands || [])];
+      
+      const processOption = (optTitleRaw: string, optVal: string) => {
+        const optTitle = optTitleRaw.trim().toLowerCase();
+        const mappedTarget = optionsMapping[optTitle];
+        
+        if (mappedTarget) {
+          if (mappedTarget === "ignore") return;
+          if (mappedTarget === "sizes") vSizes.push(optVal);
+          else if (mappedTarget === "colorInfo") vColors.push(optVal);
+          else if (mappedTarget === "materials") vMaterials.push(optVal);
+          else if (mappedTarget === "patterns") vPatterns.push(optVal);
+          else if (mappedTarget === "conditions") vConditions.push(optVal);
+          else if (mappedTarget === "brands") vBrands.push(optVal);
+          else if (mappedTarget.startsWith("attributes.")) {
+            const attrKey = mappedTarget.replace("attributes.", "");
+            if (!vAttributes[attrKey]) vAttributes[attrKey] = { text: [] };
+            vAttributes[attrKey].text.push(optVal.slice(0, 256));
           }
-        }
-      } else if (v.options && typeof v.options === "object") {
-        for (const [key, val] of Object.entries(v.options)) {
-          const optTitle = key.trim().toLowerCase();
-          const optVal = String(val).trim();
-          if (!optVal) continue;
+        } else {
           if (optTitle === "size") vSizes.push(optVal);
           else if (optTitle === "color") vColors.push(optVal);
           else if (optTitle === "material") vMaterials.push(optVal);
           else {
-            vAttributes[this.sanitizeAttributeKey(optTitle)] = { text: [optVal.slice(0, 256)] };
+            const attrKey = this.sanitizeAttributeKey(optTitle);
+            if (!vAttributes[attrKey]) vAttributes[attrKey] = { text: [] };
+            vAttributes[attrKey].text.push(optVal.slice(0, 256));
           }
+        }
+      };
+
+      if (Array.isArray(v.options)) {
+        for (const opt of v.options) {
+          const optTitleRaw = opt.option?.title || opt.title || "";
+          const optVal = String(opt.value || "").trim();
+          if (!optVal || !optTitleRaw) continue;
+          processOption(optTitleRaw, optVal);
+        }
+      } else if (v.options && typeof v.options === "object") {
+        for (const [key, val] of Object.entries(v.options)) {
+          const optTitleRaw = key;
+          const optVal = String(val).trim();
+          if (!optVal) continue;
+          processOption(optTitleRaw, optVal);
         }
       }
 
@@ -195,11 +255,13 @@ export default class AiSearchService {
         type: "VARIANT",
         primaryProductId: doc.id,
         categories,
-        brands: brands.length > 0 ? brands : undefined,
+        brands: vBrands.length > 0 ? vBrands : undefined,
         tags: rawTags.length > 0 ? rawTags : undefined,
         sizes: vSizes.length > 0 ? vSizes : undefined,
         colorInfo: vColors.length > 0 ? { colorFamilies: vColors, colors: vColors } : undefined,
         materials: vMaterials.length > 0 ? vMaterials : undefined,
+        patterns: vPatterns.length > 0 ? vPatterns : undefined,
+        conditions: vConditions.length > 0 ? vConditions : undefined,
         attributes: Object.keys(vAttributes).length > 0 ? vAttributes : undefined,
         availability: (v.inventory_quantity !== undefined && v.inventory_quantity <= 0) ? "OUT_OF_STOCK" : "IN_STOCK",
         priceInfo: vPrice !== undefined ? { price: vPrice, currencyCode: vCurrency } : undefined,
@@ -352,6 +414,21 @@ export default class AiSearchService {
   async addDocuments(indexName: string, documents: any[], type: string): Promise<void> {
     const parent = `projects/${this.options_.projectId}/locations/${this.options_.location || "global"}/catalogs/${this.options_.catalogId || "default_catalog"}/branches/${this.options_.branchId || "0"}`;
     
+    let optionsMapping: Record<string, string> = {};
+    if (this.query_) {
+      try {
+        const { data: stores } = await this.query_.graph({
+          entity: "store",
+          fields: ["metadata"]
+        });
+        if (stores && stores.length > 0) {
+          optionsMapping = stores[0].metadata?.ai_search_options_mapping || {};
+        }
+      } catch (err) {
+        // ignore
+      }
+    }
+    
     const allProducts: any[] = [];
     for (const doc of documents) {
       if (type === "variants") {
@@ -368,7 +445,7 @@ export default class AiSearchService {
           priceInfo: vPrice !== undefined ? { price: vPrice, currencyCode: vCurrency } : undefined,
         });
       } else {
-        const transformed = this.transformProductAndVariants(doc, parent);
+        const transformed = this.transformProductAndVariants(doc, parent, optionsMapping);
         allProducts.push(...transformed);
       }
     }

@@ -24,6 +24,116 @@ vi.mock("@google-cloud/retail", () => {
   };
 });
 
+  describe("transformProductAndVariants Mapping & Categories", () => {
+    it("should generate category breadcrumbs", async () => {
+      const service = new AiSearchService({}, { projectId: "test-project", updateDebounceMs: 1 });
+      const doc = {
+        id: "prod_cat",
+        title: "Cat",
+        categories: [
+          {
+            id: "cat_leaf",
+            name: "Leaf",
+            parent_category: {
+              id: "cat_sub",
+              name: "Subcategory",
+              parent_category: {
+                id: "cat_root",
+                name: "Parent"
+              }
+            }
+          }
+        ]
+      };
+      await service.addDocuments("product", [doc], "products");
+      expect(mockUpdateProduct).toHaveBeenCalledWith(
+        expect.objectContaining({
+          product: expect.objectContaining({
+            categories: ["Parent > Subcategory > Leaf"]
+          })
+        })
+      );
+    });
+
+    it("should map collection attributes", async () => {
+      const service = new AiSearchService({}, { projectId: "test-project", updateDebounceMs: 1 });
+      const doc = {
+        id: "prod_col",
+        title: "Col",
+        collection: {
+          id: "col_1",
+          title: "My Collection",
+          handle: "my-col"
+        }
+      };
+      await service.addDocuments("product", [doc], "products");
+      expect(mockUpdateProduct).toHaveBeenCalledWith(
+        expect.objectContaining({
+          product: expect.objectContaining({
+            attributes: expect.objectContaining({
+              collection: { text: ["My Collection"] },
+              collection_id: { text: ["col_1"] },
+              collection_handle: { text: ["my-col"] },
+            })
+          })
+        })
+      );
+    });
+
+    it("should apply options mapping to variant fields and custom attributes", async () => {
+      const mockQuery = {
+        graph: vi.fn().mockResolvedValue({
+          data: [{
+            metadata: {
+              ai_search_options_mapping: {
+                "size": "ignore",
+                "custom fit": "attributes.fit",
+                "pattern": "patterns"
+              }
+            }
+          }]
+        })
+      };
+
+      const service = new AiSearchService({ query: mockQuery }, { projectId: "test-project", updateDebounceMs: 1 });
+      const doc = {
+        id: "prod_opt",
+        title: "Opt",
+        variants: [
+          {
+            id: "var_1",
+            options: [
+              { option: { title: "size" }, value: "L" },
+              { option: { title: "custom fit" }, value: "Slim" },
+              { option: { title: "pattern" }, value: "Striped" },
+            ]
+          }
+        ]
+      };
+      
+      // We pass 2 items: primary and variant. They are both updated via mockUpdateProduct.
+      await service.addDocuments("product", [doc], "products");
+      
+      // Check the variant product call
+      expect(mockUpdateProduct).toHaveBeenCalledWith(
+        expect.objectContaining({
+          product: expect.objectContaining({
+            id: "var_1",
+            type: "VARIANT",
+            patterns: ["Striped"],
+            attributes: expect.objectContaining({
+              fit: { text: ["Slim"] }
+            })
+          })
+        })
+      );
+      
+      // Size should be ignored
+      const variantCall = mockUpdateProduct.mock.calls.find(c => c[0].product.id === "var_1");
+      expect(variantCall[0].product.sizes).toBeUndefined();
+    });
+  });
+
 describe("AiSearchService", () => {
   beforeEach(() => {
     vi.clearAllMocks();

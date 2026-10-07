@@ -5,7 +5,8 @@
   "module": "dist/index.mjs",
   "types": "dist/index.d.ts",
   "files": [
-    "dist"
+    "dist",
+    "src/admin"
   ],
   "workspaces": [
     "packages/*"
@@ -23,10 +24,19 @@
     "@medusajs/framework": "^2.21.2",
     "@medusajs/types": "^2.21.2"
   },
+  "peerDependencies": {
+    "@medusajs/admin-sdk": "^2.21.2",
+    "@medusajs/ui": "^2.4.0",
+    "react": "^18.2.0"
+  },
   "devDependencies": {
     "@types/node": "^26.6.4",
+    "@types/react": "^18.2.0",
     "tsup": "^8.5.1",
     "typescript": "^7.0.2",
-    "vitest": "^5.0.3"
+    "vitest": "^5.0.3",
+    "@medusajs/admin-sdk": "^2.21.2",
+    "@medusajs/ui": "^2.4.0",
+    "react": "^18.2.0"
   }
 }
