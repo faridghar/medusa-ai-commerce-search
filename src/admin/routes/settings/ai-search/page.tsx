@@ -1,5 +1,5 @@
 import { defineRouteConfig } from "@medusajs/admin-sdk";
-import { Container, Heading, Text, Table, Select, Button, useToast, Badge } from "@medusajs/ui";
+import { Container, Heading, Text, Table, Select, Button, toast, Badge } from "@medusajs/ui";
 import { useEffect, useState } from "react";
 
 export const config = defineRouteConfig({
@@ -7,7 +7,6 @@ export const config = defineRouteConfig({
 });
 
 export default function AiSearchMappingSettings() {
-  const { toast } = useToast();
   const [mapping, setMapping] = useState<Record<string, string>>({});
   const [availableOptions, setAvailableOptions] = useState<string[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -22,13 +21,13 @@ export default function AiSearchMappingSettings() {
         setIsLoading(false);
       })
       .catch((err) => {
-        toast({ description: "Failed to fetch mapping", variant: "error" });
+        toast.error("Failed to fetch mapping");
         setIsLoading(false);
       });
   }, []);
 
   const handleChange = (option: string, value: string) => {
-    setMapping((prev) => ({ ...prev, [option]: value }));
+    setMapping((prev: Record<string, string>) => ({ ...prev, [option]: value }));
   };
 
   const handleSave = async () => {
@@ -40,9 +39,9 @@ export default function AiSearchMappingSettings() {
         body: JSON.stringify({ mapping })
       });
       if (!res.ok) throw new Error("Failed to save");
-      toast({ description: "Mapping saved successfully" });
+      toast.success("Mapping saved successfully");
     } catch (error) {
-      toast({ description: "An error occurred while saving the mapping", variant: "error" });
+      toast.error("An error occurred while saving the mapping");
     } finally {
       setIsSaving(false);
     }
@@ -85,7 +84,7 @@ export default function AiSearchMappingSettings() {
                   <Table.Cell></Table.Cell>
                 </Table.Row>
               ) : (
-                availableOptions.map((opt) => (
+                availableOptions.map((opt: string) => (
                   <Table.Row key={opt}>
                     <Table.Cell>
                       <Badge>{opt}</Badge>
