@@ -4,6 +4,17 @@
   "main": "dist/index.js",
   "module": "dist/index.mjs",
   "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.mjs",
+      "require": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./admin": "./src/admin",
+    "./admin/*": "./src/admin/*",
+    "./package.json": "./package.json"
+  },
   "files": [
     "dist",
     "src/admin"
@@ -26,17 +37,17 @@
   },
   "peerDependencies": {
     "@medusajs/admin-sdk": "^2.21.2",
-    "@medusajs/ui": "^2.4.0",
+    "@medusajs/ui": "^4.0.0",
     "react": "^18.2.0"
   },
   "devDependencies": {
+    "@medusajs/admin-sdk": "^2.21.2",
+    "@medusajs/ui": "^4.0.0",
     "@types/node": "^26.6.4",
     "@types/react": "^18.2.0",
+    "react": "^18.2.0",
     "tsup": "^8.5.1",
     "typescript": "^7.0.2",
-    "vitest": "^5.0.3",
-    "@medusajs/admin-sdk": "^2.21.2",
-    "@medusajs/ui": "^2.4.0",
-    "react": "^18.2.0"
+    "vitest": "^5.0.3"
   }
 }
