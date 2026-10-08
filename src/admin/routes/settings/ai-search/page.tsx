@@ -47,8 +47,7 @@ export default function AiSearchMappingSettings() {
     }
   };
 
-  const MAPPING_TARGETS = [
-    { value: "ignore", label: "Ignore / Exclude" },
+  const SYSTEM_ATTRIBUTES = [
     { value: "sizes", label: "Size (sizes)" },
     { value: "colorInfo", label: "Color (colorInfo)" },
     { value: "materials", label: "Material (materials)" },
@@ -97,15 +96,26 @@ export default function AiSearchMappingSettings() {
                         <Select.Trigger>
                           <Select.Value />
                         </Select.Trigger>
-                        <Select.Content>
-                          {MAPPING_TARGETS.map((target) => (
-                            <Select.Item key={target.value} value={target.value}>
-                              {target.label}
-                            </Select.Item>
-                          ))}
-                          <Select.Item value={`attributes.${opt}`}>
-                            Custom Attribute (attributes.{opt})
+                        <Select.Content className="max-h-[350px]">
+                          <Select.Item value="ignore">
+                            Ignore / Exclude
                           </Select.Item>
+                          <Select.Separator />
+                          <Select.Group>
+                            <Select.Label>System Attributes</Select.Label>
+                            {SYSTEM_ATTRIBUTES.map((target) => (
+                              <Select.Item key={target.value} value={target.value}>
+                                {target.label}
+                              </Select.Item>
+                            ))}
+                          </Select.Group>
+                          <Select.Separator />
+                          <Select.Group>
+                            <Select.Label>Custom Attribute</Select.Label>
+                            <Select.Item value={`attributes.${opt}`}>
+                              Custom Attribute (attributes.{opt})
+                            </Select.Item>
+                          </Select.Group>
                         </Select.Content>
                       </Select>
                     </Table.Cell>
