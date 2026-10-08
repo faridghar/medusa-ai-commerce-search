@@ -11,20 +11,25 @@
       "require": "./dist/index.js",
       "default": "./dist/index.js"
     },
-    "./admin": "./src/admin",
-    "./admin/*": "./src/admin/*",
+    "./admin": {
+      "import": "./.medusa/server/src/admin/index.mjs",
+      "require": "./.medusa/server/src/admin/index.js",
+      "default": "./.medusa/server/src/admin/index.js"
+    },
+    "./admin/*": "./.medusa/server/src/admin/*",
     "./package.json": "./package.json"
   },
   "files": [
     "dist",
-    "src/admin"
+    "src/admin",
+    ".medusa/server/src/admin"
   ],
   "workspaces": [
     "packages/*"
   ],
   "scripts": {
     "test": "vitest run && npm --prefix packages/client test",
-    "build": "tsup && tsc --emitDeclarationOnly && npm --prefix packages/client run build"
+    "build": "node scripts/build-admin.js && tsup && tsc --emitDeclarationOnly && npm --prefix packages/client run build"
   },
   "keywords": [],
   "author": "",
@@ -41,6 +46,7 @@
     "react": "^18.2.0"
   },
   "devDependencies": {
+    "@medusajs/admin-bundler": "^2.21.2",
     "@medusajs/admin-sdk": "^2.21.2",
     "@medusajs/ui": "^4.0.0",
     "@types/node": "^26.6.4",
