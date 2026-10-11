@@ -50,3 +50,55 @@ export interface AiSearchModuleOptions {
    */
   updateDebounceMs?: number;
 }
+
+export interface SearchFacetValue {
+  value?: string;
+  count: number;
+  interval?: {
+    minimum?: number;
+    maximum?: number;
+  };
+  minValue?: number;
+  maxValue?: number;
+}
+
+export interface SearchFacet {
+  key: string;
+  values: SearchFacetValue[];
+  dynamicFacet?: boolean;
+}
+
+export interface FacetSpec {
+  facetKey: {
+    key: string;
+    intervals?: Array<{ minimum?: number; maximum?: number }>;
+    restrictedValues?: string[];
+    prefixes?: string[];
+    contains?: string[];
+    caseInsensitive?: boolean;
+    orderBy?: string;
+  };
+  limit?: number;
+  excludedFilterKeys?: string[];
+}
+
+export interface StructuredFacetFilters {
+  categories?: string[];
+  brands?: string[];
+  sizes?: string[];
+  colorFamilies?: string[];
+  materials?: string[];
+  patterns?: string[];
+  conditions?: string[];
+  price?: { min?: number; max?: number };
+  attributes?: Record<string, string[] | string>;
+  [key: string]: any;
+}
+
+export interface SearchResponse {
+  hits: any[];
+  estimatedTotalHits: number;
+  attributionToken?: string;
+  facets?: SearchFacet[];
+}
+

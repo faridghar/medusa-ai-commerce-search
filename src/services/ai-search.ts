@@ -1,5 +1,83 @@
 import { SearchServiceClient, ProductServiceClient } from "@google-cloud/retail";
-import { AiSearchModuleOptions } from "../types";
+import {
+  AiSearchModuleOptions,
+  SearchFacet,
+  SearchFacetValue,
+  FacetSpec,
+  StructuredFacetFilters,
+  SearchResponse,
+} from "../types";
+
+/**
+ * Builds a Google Cloud Retail API filter string from a string or structured filter object.
+ *
+ * - If string: returns trimmed string.
+ * - If structured object:
+ *   - String array fields (e.g. categories, brands, sizes, colorFamilies, materials, patterns, conditions):
+ *     format as `(<field>: ANY("val1", "val2"))`.
+ *   - Price range `{ min, max }`: format as `(price >= <min> AND price <= <max>)` or `(price >= <min>)` / `(price <= <max>)`.
+ *   - Attributes `{ <key>: val | [vals] }`: format as `(attributes.<key>: ANY("val"))`.
+ *   - Join all active clauses with ` AND `.
+ */
+export function buildRetailFilter(filters?: string | StructuredFacetFilters): string {
+  if (!filters) {
+    return "";
+  }
+  if (typeof filters === "string") {
+    return filters.trim();
+  }
+  if (typeof filters !== "object") {
+    return "";
+  }
+
+  const clauses: string[] = [];
+
+  for (const [key, value] of Object.entries(filters)) {
+    if (key === "q" || value === undefined || value === null) {
+      continue;
+    }
+
+    if (key === "price" && typeof value === "object") {
+      const { min, max } = value;
+      const hasMin = typeof min === "number" && !isNaN(min);
+      const hasMax = typeof max === "number" && !isNaN(max);
+      if (hasMin && hasMax) {
+        clauses.push(`(price >= ${min} AND price <= ${max})`);
+      } else if (hasMin) {
+        clauses.push(`(price >= ${min})`);
+      } else if (hasMax) {
+        clauses.push(`(price <= ${max})`);
+      }
+    } else if (key === "attributes" && typeof value === "object") {
+      for (const [attrKey, attrVal] of Object.entries(value)) {
+        if (attrVal === undefined || attrVal === null) {
+          continue;
+        }
+        if (Array.isArray(attrVal)) {
+          const items = attrVal
+            .filter((v) => typeof v === "string" && v.trim().length > 0)
+            .map((v) => `"${v.trim().replace(/"/g, '\\"')}"`);
+          if (items.length > 0) {
+            clauses.push(`(attributes.${attrKey}: ANY(${items.join(", ")}))`);
+          }
+        } else if (typeof attrVal === "string" && attrVal.trim().length > 0) {
+          clauses.push(`(attributes.${attrKey}: ANY("${attrVal.trim().replace(/"/g, '\\"')}"))`);
+        }
+      }
+    } else if (Array.isArray(value)) {
+      const items = value
+        .filter((v) => typeof v === "string" && v.trim().length > 0)
+        .map((v) => `"${v.trim().replace(/"/g, '\\"')}"`);
+      if (items.length > 0) {
+        clauses.push(`(${key}: ANY(${items.join(", ")}))`);
+      }
+    } else if (typeof value === "string" && value.trim().length > 0) {
+      clauses.push(`(${key}: ANY("${value.trim().replace(/"/g, '\\"')}"))`);
+    }
+  }
+
+  return clauses.join(" AND ");
+}
 
 interface PendingProductUpdate {
   product: any;
@@ -592,9 +670,9 @@ export default class AiSearchService {
    * @param {any} indexOrInput - Either the index name (string) or an object containing search parameters.
    * @param {string} [query] - The search query string (if `indexOrInput` is an index name).
    * @param {any} [options] - Options for the search, including pagination, filters, and visitorId.
-   * @returns {Promise<any>} - The search results, including hits, estimated total hits, and attribution token.
+   * @returns {Promise<SearchResponse>} - The search results, including hits, estimated total hits, attribution token, and facets.
    */
-  async search(indexOrInput: any, query?: string, options?: any): Promise<any> {
+  async search(indexOrInput: any, query?: string, options?: any): Promise<SearchResponse> {
     let q: string;
     let opts: any;
 
@@ -613,16 +691,38 @@ export default class AiSearchService {
     const configName = this.options_?.servingConfigs?.search || "default_search";
     const placement = `projects/${this.options_?.projectId}/locations/${this.options_?.location || "global"}/catalogs/${this.options_?.catalogId || "default_catalog"}/servingConfigs/${configName}`;
     
+    const filterInput = opts.filter ?? opts.filters ?? (typeof indexOrInput === "object" ? (indexOrInput.filter ?? indexOrInput.filters) : undefined);
+    const filterString = buildRetailFilter(filterInput);
+
+    const searchRequest: any = {
+      placement,
+      query: q,
+      visitorId: opts.visitorId || "default-visitor",
+      pageSize: opts.limit || opts.take || 20,
+      offset: opts.offset || opts.skip || 0,
+      filter: filterString,
+    };
+
+    const facetSpecs = opts.facetSpecs ?? (typeof indexOrInput === "object" ? indexOrInput.facetSpecs : undefined);
+    if (facetSpecs !== undefined) {
+      searchRequest.facetSpecs = facetSpecs;
+    } else {
+      const facets = opts.facets ?? (typeof indexOrInput === "object" ? indexOrInput.facets : undefined);
+      if (Array.isArray(facets)) {
+        searchRequest.facetSpecs = facets.map((key: string) => ({
+          facetKey: { key },
+        }));
+      }
+    }
+
+    const enableDynamic = opts.enableDynamicFacets ?? (typeof indexOrInput === "object" ? indexOrInput.enableDynamicFacets : undefined);
+    if (enableDynamic) {
+      searchRequest.dynamicFacetSpec = { mode: "ENABLED" };
+    }
+
     try {
       const [results, , rawResponse]: any = await this.searchClient.search(
-        {
-          placement,
-          query: q,
-          visitorId: opts.visitorId || "default-visitor",
-          pageSize: opts.limit || opts.take || 20,
-          offset: opts.offset || opts.skip || 0,
-          filter: opts.filter || "",
-        },
+        searchRequest,
         { autoPaginate: false }
       );
 
@@ -654,6 +754,50 @@ export default class AiSearchService {
         totalHits = 0;
       }
 
+      let rawFacets: any[] = [];
+      if (rawResponse?.facets) {
+        rawFacets = rawResponse.facets;
+      } else if (Array.isArray(results) && results[0]?.facets) {
+        rawFacets = results[0].facets;
+      } else if ((results as any)?.facets) {
+        rawFacets = (results as any).facets;
+      }
+
+      const facets: SearchFacet[] = Array.isArray(rawFacets)
+        ? rawFacets.map((f: any) => {
+            const facet: SearchFacet = {
+              key: f.key || "",
+              values: Array.isArray(f.values)
+                ? f.values.map((v: any) => {
+                    const val: SearchFacetValue = {
+                      count: typeof v.count === "string" ? parseInt(v.count, 10) : (Number(v.count) || 0),
+                    };
+                    if (v.value !== undefined && v.value !== null) {
+                      val.value = String(v.value);
+                    }
+                    if (v.interval) {
+                      val.interval = {
+                        minimum: v.interval.minimum !== undefined ? Number(v.interval.minimum) : undefined,
+                        maximum: v.interval.maximum !== undefined ? Number(v.interval.maximum) : undefined,
+                      };
+                    }
+                    if (v.minValue !== undefined) {
+                      val.minValue = Number(v.minValue);
+                    }
+                    if (v.maxValue !== undefined) {
+                      val.maxValue = Number(v.maxValue);
+                    }
+                    return val;
+                  })
+                : [],
+            };
+            if (f.dynamicFacet !== undefined) {
+              facet.dynamicFacet = Boolean(f.dynamicFacet);
+            }
+            return facet;
+          })
+        : [];
+
       const hits = items.map((r: any) => {
         const product = r.product || r;
         const productId = r.id || product.id || product.name?.split("/").pop() || "";
@@ -668,6 +812,7 @@ export default class AiSearchService {
         hits,
         estimatedTotalHits: totalHits,
         attributionToken: token,
+        facets,
       };
     } catch (err: any) {
       if (err.message?.includes("PERMISSION_DENIED") || err.message?.includes("UNAUTHENTICATED") || err.message?.includes("NOT_FOUND")) {
@@ -676,6 +821,7 @@ export default class AiSearchService {
           hits: [],
           estimatedTotalHits: 0,
           attributionToken: "",
+          facets: [],
         };
       }
       throw err;

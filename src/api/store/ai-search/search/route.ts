@@ -11,7 +11,11 @@ import { Modules } from "@medusajs/framework/utils";
  * @param {string} [req.body.entity='product'] - The entity to search within (e.g., 'product').
  * @param {string} [req.body.visitorId='default-visitor'] - A unique ID for the visitor for personalization.
  * @param {object} [req.body.options] - General options for the search.
- * @param {object} [req.body.options.filters] - Filters to apply to the search results.
+ * @param {object|string} [req.body.options.filters] - Filters to apply to the search results.
+ * @param {string[]} [req.body.facets] - Facet keys to compute facets for.
+ * @param {object[]} [req.body.facetSpecs] - Specific facet specifications.
+ * @param {boolean} [req.body.enableDynamicFacets] - Whether to enable dynamic facets.
+ * @param {object|string} [req.body.filters] - Filters to apply to the search results.
  * @param {number} [req.body.options.offset=0] - Number of items to skip for pagination (alternative to `skip`).
  * @param {number} [req.body.options.skip=0] - Number of items to skip for pagination.
  * @param {number} [req.body.options.limit=20] - Maximum number of items to return for pagination (alternative to `take`).
@@ -24,17 +28,29 @@ export const POST = async (
   res: MedusaResponse
 ) => {
   const searchService = req.scope.resolve(Modules.SEARCH) as any;
-  const { query, q, options, entity, visitorId } = (req.body || {}) as any;
+  const body = (req.body || {}) as any;
+  const { query, q, options, entity, visitorId } = body;
   const searchQuery = query ?? q ?? "";
+
+  const facets = body.facets ?? options?.facets;
+  const facetSpecs = body.facetSpecs ?? options?.facetSpecs;
+  const enableDynamicFacets = body.enableDynamicFacets ?? options?.enableDynamicFacets;
+  const filters = body.filters ?? options?.filters;
+  const filter = body.filter ?? options?.filter;
 
   try {
     const results = await searchService.search({
       entity: entity || "product",
       q: searchQuery,
-      filters: { q: searchQuery, ...(options?.filters || {}) },
+
       search_options: {
         visitorId: visitorId || options?.visitorId || "default-visitor",
         ...(options || {}),
+        ...(facets !== undefined ? { facets } : {}),
+        ...(facetSpecs !== undefined ? { facetSpecs } : {}),
+        ...(enableDynamicFacets !== undefined ? { enableDynamicFacets } : {}),
+        ...(filters !== undefined ? { filters } : {}),
+        ...(filter !== undefined ? { filter } : {}),
       },
       pagination: {
         skip: options?.offset ?? options?.skip ?? 0,
