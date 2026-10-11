@@ -665,13 +665,6 @@ export default class AiSearchService {
   }
 
   /**
-   * Builds a Google Cloud Retail API filter string from a string or structured filter object.
-   */
-  buildRetailFilter(filters?: string | StructuredFacetFilters): string {
-    return buildRetailFilter(filters);
-  }
-
-  /**
    * Performs a search query against the AI Search service.
    * The logic for parsing the Google Retail API response has been enhanced to handle various result structures.
    * @param {any} indexOrInput - Either the index name (string) or an object containing search parameters.
