@@ -1,0 +1,3 @@
+# Per-repo no-mistakes configuration.
+# Repository has no CI/CD workflows, so no-mistakes immediately treats checks as passed.
+no_ci: true
