@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import AiSearchService from "./ai-search";
+import AiSearchService, { buildRetailFilter } from "./ai-search";
 
 const mockUpdateProduct = vi.fn().mockResolvedValue([{}]);
 const mockDeleteProduct = vi.fn().mockResolvedValue([]);
@@ -234,4 +234,302 @@ describe("AiSearchService", () => {
     await new Promise((r) => setTimeout(r, 150));
     expect(mockDeleteProduct).toHaveBeenCalledTimes(1);
   });
+
+  describe("buildRetailFilter", () => {
+    it("should return empty string for null, undefined, or empty inputs", () => {
+      expect(buildRetailFilter()).toBe("");
+      expect(buildRetailFilter(undefined)).toBe("");
+      expect(buildRetailFilter("")).toBe("");
+      expect(buildRetailFilter("   ")).toBe("");
+      expect(buildRetailFilter({})).toBe("");
+    });
+
+    it("should return trimmed string when given a string filter", () => {
+      expect(buildRetailFilter('  (categories: ANY("Shoes"))  ')).toBe('(categories: ANY("Shoes"))');
+    });
+
+    it("should format string array fields properly", () => {
+      const filters = {
+        categories: ["Men", "Shoes"],
+        brands: ["Nike", "Adidas"],
+        sizes: ["M", "L"],
+        colorFamilies: ["Blue"],
+        materials: ["Leather"],
+        patterns: ["Striped"],
+        conditions: ["New"],
+      };
+
+      const filterStr = buildRetailFilter(filters);
+      expect(filterStr).toBe(
+        '(categories: ANY("Men", "Shoes")) AND ' +
+        '(brands: ANY("Nike", "Adidas")) AND ' +
+        '(sizes: ANY("M", "L")) AND ' +
+        '(colorFamilies: ANY("Blue")) AND ' +
+        '(materials: ANY("Leather")) AND ' +
+        '(patterns: ANY("Striped")) AND ' +
+        '(conditions: ANY("New"))'
+      );
+    });
+
+    it("should format price range filters", () => {
+      expect(buildRetailFilter({ price: { min: 10, max: 100 } })).toBe("(price >= 10 AND price <= 100)");
+      expect(buildRetailFilter({ price: { min: 25 } })).toBe("(price >= 25)");
+      expect(buildRetailFilter({ price: { max: 75 } })).toBe("(price <= 75)");
+      expect(buildRetailFilter({ price: { min: 0, max: 50 } })).toBe("(price >= 0 AND price <= 50)");
+      expect(buildRetailFilter({ price: {} })).toBe("");
+    });
+
+    it("should format attributes filter", () => {
+      const filters = {
+        attributes: {
+          color: "red",
+          occasion: ["sport", "casual"],
+        },
+      };
+
+      const filterStr = buildRetailFilter(filters);
+      expect(filterStr).toBe('(attributes.color: ANY("red")) AND (attributes.occasion: ANY("sport", "casual"))');
+    });
+
+    it("should combine categories, price, and attributes with AND", () => {
+      const filters = {
+        categories: ["Shoes"],
+        price: { min: 50, max: 150 },
+        attributes: {
+          gender: "men",
+        },
+      };
+
+      const filterStr = buildRetailFilter(filters);
+      expect(filterStr).toBe('(categories: ANY("Shoes")) AND (price >= 50 AND price <= 150) AND (attributes.gender: ANY("men"))');
+    });
+  });
+
+  describe("AiSearchService - Faceted Search", () => {
+    it("should pass facetSpecs directly to searchClient.search if provided", async () => {
+      const service = new AiSearchService({}, { projectId: "test-project" });
+      const facetSpecs = [
+        {
+          facetKey: { key: "brands", restrictedValues: ["Nike"] },
+          limit: 10,
+        },
+      ];
+
+      await service.search("index", "shoes", { facetSpecs });
+
+      expect(mockSearch).toHaveBeenCalledWith(
+        expect.objectContaining({
+          query: "shoes",
+          facetSpecs: [
+            {
+              facetKey: { key: "brands", restrictedValues: ["Nike"] },
+              limit: 10,
+            },
+          ],
+        }),
+        expect.anything()
+      );
+    });
+
+    it("should map facets array of string keys to basic FacetSpecs", async () => {
+      const service = new AiSearchService({}, { projectId: "test-project" });
+      const facets = ["categories", "brands", "sizes", "price"];
+
+      await service.search("index", "shoes", { facets });
+
+      expect(mockSearch).toHaveBeenCalledWith(
+        expect.objectContaining({
+          facetSpecs: [
+            { facetKey: { key: "categories" } },
+            { facetKey: { key: "brands" } },
+            { facetKey: { key: "sizes" } },
+            { facetKey: { key: "price" } },
+          ],
+        }),
+        expect.anything()
+      );
+    });
+
+    it("should set dynamicFacetSpec: { mode: 'ENABLED' } when enableDynamicFacets is true", async () => {
+      const service = new AiSearchService({}, { projectId: "test-project" });
+
+      await service.search("index", "shoes", { enableDynamicFacets: true });
+
+      expect(mockSearch).toHaveBeenCalledWith(
+        expect.objectContaining({
+          dynamicFacetSpec: { mode: "ENABLED" },
+        }),
+        expect.anything()
+      );
+    });
+
+    it("should serialize structured filters into filter string using buildRetailFilter", async () => {
+      const service = new AiSearchService({}, { projectId: "test-project" });
+      const filters = {
+        brands: ["Nike"],
+        price: { min: 20, max: 100 },
+      };
+
+      await service.search("index", "shoes", { filters });
+
+      expect(mockSearch).toHaveBeenCalledWith(
+        expect.objectContaining({
+          filter: '(brands: ANY("Nike")) AND (price >= 20 AND price <= 100)',
+        }),
+        expect.anything()
+      );
+    });
+
+    it("should support facets, facetSpecs, and filters via indexOrInput object", async () => {
+      const service = new AiSearchService({}, { projectId: "test-project" });
+
+      await service.search({
+        query: "running",
+        options: {
+          facets: ["categories"],
+          enableDynamicFacets: true,
+          filters: { categories: ["Shoes"] },
+        },
+      });
+
+      expect(mockSearch).toHaveBeenCalledWith(
+        expect.objectContaining({
+          query: "running",
+          filter: '(categories: ANY("Shoes"))',
+          facetSpecs: [{ facetKey: { key: "categories" } }],
+          dynamicFacetSpec: { mode: "ENABLED" },
+        }),
+        expect.anything()
+      );
+    });
+
+    it("should normalize facets from the Retail API response", async () => {
+      mockSearch.mockResolvedValueOnce([
+        {
+          results: [
+            {
+              product: { id: "prod_1", title: "Running Shoe" },
+            },
+          ],
+          totalSize: 1,
+          attributionToken: "attr-token-xyz",
+          facets: [
+            {
+              key: "categories",
+              dynamicFacet: false,
+              values: [
+                { value: "Shoes", count: 15 },
+                { value: "Sneakers", count: "10" },
+              ],
+            },
+            {
+              key: "price",
+              values: [
+                {
+                  interval: { minimum: 0, maximum: 50 },
+                  count: 5,
+                  minValue: 10,
+                  maxValue: 49.99,
+                },
+                {
+                  interval: { minimum: 50, maximum: 100 },
+                  count: 8,
+                },
+              ],
+            },
+            {
+              key: "color",
+              dynamicFacet: true,
+              values: [{ value: "Blue", count: 4 }],
+            },
+          ],
+        },
+      ]);
+
+      const service = new AiSearchService({}, { projectId: "test-project" });
+      const result = await service.search("index", "shoe", { facets: ["categories", "price"] });
+
+      expect(result.hits).toHaveLength(1);
+      expect(result.hits[0].id).toBe("prod_1");
+      expect(result.estimatedTotalHits).toBe(1);
+      expect(result.attributionToken).toBe("attr-token-xyz");
+      expect(result.facets).toEqual([
+        {
+          key: "categories",
+          dynamicFacet: false,
+          values: [
+            { value: "Shoes", count: 15 },
+            { value: "Sneakers", count: 10 },
+          ],
+        },
+        {
+          key: "price",
+          values: [
+            {
+              interval: { minimum: 0, maximum: 50 },
+              count: 5,
+              minValue: 10,
+              maxValue: 49.99,
+            },
+            {
+              interval: { minimum: 50, maximum: 100 },
+              count: 8,
+            },
+          ],
+        },
+        {
+          key: "color",
+          dynamicFacet: true,
+          values: [{ value: "Blue", count: 4 }],
+        },
+      ]);
+    });
+
+    it("should handle empty or missing facets gracefully", async () => {
+      mockSearch.mockResolvedValueOnce([
+        {
+          results: [],
+          totalSize: 0,
+          attributionToken: "tok",
+        },
+      ]);
+
+      const service = new AiSearchService({}, { projectId: "test-project" });
+      const result = await service.search("index", "nothing", {});
+
+      expect(result.facets).toEqual([]);
+      expect(result.hits).toEqual([]);
+      expect(result.estimatedTotalHits).toBe(0);
+    });
+
+    it("should extract facets from rawResponse when provided", async () => {
+      mockSearch.mockResolvedValueOnce([
+        [],
+        null,
+        {
+          results: [],
+          totalSize: 0,
+          attributionToken: "raw-tok",
+          facets: [
+            {
+              key: "brands",
+              values: [{ value: "Nike", count: 3 }],
+            },
+          ],
+        },
+      ]);
+
+      const service = new AiSearchService({}, { projectId: "test-project" });
+      const result = await service.search("index", "nike", {});
+
+      expect(result.facets).toEqual([
+        {
+          key: "brands",
+          values: [{ value: "Nike", count: 3 }],
+        },
+      ]);
+      expect(result.attributionToken).toBe("raw-tok");
+    });
+  });
 });
+

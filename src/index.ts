@@ -18,6 +18,7 @@ export default ModuleProvider(Modules.SEARCH, {
 });
 
 export * from "./types";
+export { default as AiSearchService, buildRetailFilter } from "./services/ai-search";
 export { default as AiRecommendationsService } from "./services/ai-recommendations";
 export { default as AiUserEventsService } from "./services/ai-user-events";
 export { initialCatalogImportWorkflow } from "./workflows/catalog-import";
