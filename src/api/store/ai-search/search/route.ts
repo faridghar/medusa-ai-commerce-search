@@ -42,7 +42,7 @@ export const POST = async (
     const results = await searchService.search({
       entity: entity || "product",
       q: searchQuery,
-      filters: typeof filters === "object" && filters !== null ? { q: searchQuery, ...filters } : { q: searchQuery },
+
       search_options: {
         visitorId: visitorId || options?.visitorId || "default-visitor",
         ...(options || {}),
