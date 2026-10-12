@@ -41,6 +41,11 @@ describe("POST /ai-search/search route", () => {
     expect(mockSearchService.search).toHaveBeenCalledWith(
       expect.objectContaining({
         q: "shoes",
+        filters: expect.objectContaining({
+          q: "shoes",
+          categories: ["Shoes"],
+          price: { min: 20 },
+        }),
         search_options: expect.objectContaining({
           visitorId: "v_123",
           facets: ["categories", "brands"],
@@ -96,6 +101,10 @@ describe("POST /ai-search/search route", () => {
     expect(mockSearchService.search).toHaveBeenCalledWith(
       expect.objectContaining({
         q: "jacket",
+        filters: expect.objectContaining({
+          q: "jacket",
+          materials: ["Leather"],
+        }),
         search_options: expect.objectContaining({
           visitorId: "v_456",
           facets: ["materials"],
@@ -110,6 +119,53 @@ describe("POST /ai-search/search route", () => {
       })
     );
     expect(status).toHaveBeenCalledWith(200);
+  });
+
+  it("should forward filters: { q: 'socks' } alongside q: 'socks' and support pageSize", async () => {
+    const mockSearchResults = {
+      hits: [],
+      estimatedTotalHits: 0,
+      attributionToken: "tok_socks",
+      facets: [],
+    };
+
+    const mockSearchService = {
+      search: vi.fn().mockResolvedValue(mockSearchResults),
+    };
+
+    const req: any = {
+      scope: {
+        resolve: vi.fn((key: string) => {
+          if (key === Modules.SEARCH) return mockSearchService;
+          return null;
+        }),
+      },
+      body: {
+        q: "socks",
+        pageSize: 15,
+      },
+    };
+
+    const json = vi.fn();
+    const status = vi.fn().mockReturnValue({ json });
+    const res: any = { status, json };
+
+    await POST(req, res);
+
+    expect(mockSearchService.search).toHaveBeenCalledWith(
+      expect.objectContaining({
+        q: "socks",
+        filters: expect.objectContaining({
+          q: "socks",
+        }),
+        pagination: {
+          skip: 0,
+          take: 15,
+        },
+      })
+    );
+    expect(status).toHaveBeenCalledWith(200);
+    expect(json).toHaveBeenCalledWith(mockSearchResults);
   });
 
   it("should handle service errors with a 500 status", async () => {
