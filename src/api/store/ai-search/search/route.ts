@@ -20,6 +20,7 @@ import { Modules } from "@medusajs/framework/utils";
  * @param {number} [req.body.options.skip=0] - Number of items to skip for pagination.
  * @param {number} [req.body.options.limit=20] - Maximum number of items to return for pagination (alternative to `take`).
  * @param {number} [req.body.options.take=20] - Maximum number of items to return for pagination.
+ * @param {number} [req.body.pageSize=20] - Maximum number of items to return for pagination (fallback for limit/take).
  * @param {MedusaResponse} res - MedusaResponse object.
  * @returns {Promise<void>}
  */
@@ -42,7 +43,10 @@ export const POST = async (
     const results = await searchService.search({
       entity: entity || "product",
       q: searchQuery,
-
+      filters: {
+        ...(typeof filters === "object" && filters !== null ? filters : {}),
+        ...(searchQuery ? { q: searchQuery } : {}),
+      },
       search_options: {
         visitorId: visitorId || options?.visitorId || "default-visitor",
         ...(options || {}),
@@ -54,7 +58,7 @@ export const POST = async (
       },
       pagination: {
         skip: options?.offset ?? options?.skip ?? 0,
-        take: options?.limit ?? options?.take ?? 20,
+        take: options?.limit ?? options?.take ?? body.pageSize ?? 20,
       },
     });
     res.status(200).json(results);
