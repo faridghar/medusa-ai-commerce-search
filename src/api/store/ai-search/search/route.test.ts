@@ -189,4 +189,96 @@ describe("POST /ai-search/search route", () => {
     expect(status).toHaveBeenCalledWith(500);
     expect(json).toHaveBeenCalledWith({ error: "Retail API Error" });
   });
+
+  it("should normalize retail facets object array to facetSpecs when facetSpecs is omitted", async () => {
+    const mockSearchResults = {
+      hits: [],
+      estimatedTotalHits: 0,
+      attributionToken: "tok",
+      facets: [],
+    };
+
+    const mockSearchService = {
+      search: vi.fn().mockResolvedValue(mockSearchResults),
+    };
+
+    const req: any = {
+      scope: {
+        resolve: vi.fn((key: string) => {
+          if (key === Modules.SEARCH) return mockSearchService;
+          return null;
+        }),
+      },
+      body: {
+        query: "shoes",
+        facets: [{ key: "categories" }, { key: "attributes.color" }],
+      },
+    };
+
+    const json = vi.fn();
+    const status = vi.fn().mockReturnValue({ json });
+    const res: any = { status, json };
+
+    await POST(req, res);
+
+    expect(mockSearchService.search).toHaveBeenCalledWith(
+      expect.objectContaining({
+        search_options: expect.objectContaining({
+          facetSpecs: [
+            { facetKey: { key: "categories" } },
+            { facetKey: { key: "attributes.color" } },
+          ],
+        }),
+      })
+    );
+    const searchOptions = mockSearchService.search.mock.calls[0][0].search_options;
+    expect(searchOptions.facets).toBeUndefined();
+    expect(status).toHaveBeenCalledWith(200);
+  });
+
+  it("should normalize retail facets string array to facetSpecs when facetSpecs is omitted", async () => {
+    const mockSearchResults = {
+      hits: [],
+      estimatedTotalHits: 0,
+      attributionToken: "tok",
+      facets: [],
+    };
+
+    const mockSearchService = {
+      search: vi.fn().mockResolvedValue(mockSearchResults),
+    };
+
+    const req: any = {
+      scope: {
+        resolve: vi.fn((key: string) => {
+          if (key === Modules.SEARCH) return mockSearchService;
+          return null;
+        }),
+      },
+      body: {
+        query: "shoes",
+        facets: ["categories", "attributes.brand"],
+      },
+    };
+
+    const json = vi.fn();
+    const status = vi.fn().mockReturnValue({ json });
+    const res: any = { status, json };
+
+    await POST(req, res);
+
+    expect(mockSearchService.search).toHaveBeenCalledWith(
+      expect.objectContaining({
+        search_options: expect.objectContaining({
+          facetSpecs: [
+            { facetKey: { key: "categories" } },
+            { facetKey: { key: "attributes.brand" } },
+          ],
+        }),
+      })
+    );
+    const searchOptions = mockSearchService.search.mock.calls[0][0].search_options;
+    expect(searchOptions.facets).toBeUndefined();
+    expect(status).toHaveBeenCalledWith(200);
+  });
 });

@@ -33,11 +33,37 @@ export const POST = async (
   const { query, q, options, entity, visitorId } = body;
   const searchQuery = query ?? q ?? "";
 
-  const facets = body.facets ?? options?.facets;
-  const facetSpecs = body.facetSpecs ?? options?.facetSpecs;
+  let facets = body.facets ?? options?.facets;
+  let facetSpecs = body.facetSpecs ?? options?.facetSpecs;
   const enableDynamicFacets = body.enableDynamicFacets ?? options?.enableDynamicFacets;
   const filters = body.filters ?? options?.filters;
   const filter = body.filter ?? options?.filter;
+
+  // Normalize retail facets to facetSpecs if passed under facets to prevent Medusa search validator crash
+  if (Array.isArray(facets) && facetSpecs === undefined) {
+    const hasKeyObjects = facets.some(
+      (f: any) =>
+        typeof f === "object" && f !== null && ("key" in f || "field" in f)
+    );
+    if (
+      hasKeyObjects ||
+      facets.some(
+        (f: any) =>
+          typeof f === "string" && (f.includes(".") || f === "categories")
+      )
+    ) {
+      facetSpecs = facets.map((f: any) => ({
+        facetKey: {
+          key:
+            typeof f === "object" && f !== null ? (f.key ?? f.field) : String(f),
+        },
+      }));
+      facets = undefined;
+      if (options && "facets" in options) {
+        delete options.facets;
+      }
+    }
+  }
 
   try {
     const results = await searchService.search({
