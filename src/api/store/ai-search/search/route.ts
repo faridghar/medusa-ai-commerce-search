@@ -12,7 +12,7 @@ import { Modules } from "@medusajs/framework/utils";
  * @param {string} [req.body.visitorId='default-visitor'] - A unique ID for the visitor for personalization.
  * @param {object} [req.body.options] - General options for the search.
  * @param {object|string} [req.body.options.filters] - Filters to apply to the search results.
- * @param {string[]} [req.body.facets] - Facet keys to compute facets for.
+ * @param {Array<string|{key?: string, field?: string}>} [req.body.facets] - Facet keys or Retail facet objects to compute facets for; Retail-style facets are normalized to `facetSpecs` when `facetSpecs` is omitted.
  * @param {object[]} [req.body.facetSpecs] - Specific facet specifications.
  * @param {boolean} [req.body.enableDynamicFacets] - Whether to enable dynamic facets.
  * @param {object|string} [req.body.filters] - Filters to apply to the search results.
