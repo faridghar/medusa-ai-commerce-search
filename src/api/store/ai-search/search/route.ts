@@ -20,6 +20,8 @@ import { Modules } from "@medusajs/framework/utils";
  * @param {object[]} [req.body.facetSpecs] - Specific facet specifications.
  * @param {boolean} [req.body.enableDynamicFacets] - Whether to enable dynamic facets.
  * @param {object|string} [req.body.filters] - Filters to apply to the search results.
+ * @param {string} [req.body.pageToken] - Continuation token (`nextPageToken`) for fetching the next page of results (also accepted via `options.pageToken`).
+ * @param {number} [req.body.offset=0] - Number of items to skip for pagination (fallback to `options.offset` or `options.skip`).
  * @param {number} [req.body.options.offset=0] - Number of items to skip for pagination (alternative to `skip`).
  * @param {number} [req.body.options.skip=0] - Number of items to skip for pagination.
  * @param {number} [req.body.options.limit=20] - Maximum number of items to return for pagination (alternative to `take`).

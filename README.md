@@ -173,6 +173,7 @@ Searches the product catalog using Google Cloud Retail API.
   },
   "facets": ["categories", "brands", "sizes"],
   "enableDynamicFacets": true,
+  "pageToken": "next_page_token_xyz",
   "options": {
     "skip": 0,
     "take": 20
@@ -180,7 +181,9 @@ Searches the product catalog using Google Cloud Retail API.
 }
 ```
 
-**Sorting & Expansion Parameters:**
+**Pagination, Sorting & Expansion Parameters:**
+- `pageToken`: Continuation token (`nextPageToken` from a previous search response) to fetch the next page of results (accepted at the top level or inside `options`).
+- `offset` / `pageSize`: Top-level pagination alternatives to `options.offset` / `options.skip` and `options.limit` / `options.take`.
 - `orderBy`: Ordering expression string (e.g., `"price desc"`, `"title asc"`).
 - `queryExpansionSpec`: Object specification for query expansion (e.g., `{ condition: "AUTO" }`).
 - `queryExpansionCondition`: Query expansion condition string (e.g., `"AUTO"`, `"DISABLED"`), mapped to `{ condition: queryExpansionCondition }`.
@@ -202,6 +205,7 @@ Searches the product catalog using Google Cloud Retail API.
   ],
   "estimatedTotalHits": 42,
   "attributionToken": "token-123",
+  "nextPageToken": "next_page_token_abc",
   "facets": [
     {
       "key": "categories",
