@@ -4,6 +4,14 @@ import { AiSearchModuleOptions } from "../types";
 
 const userEventsServiceCache = new Map<string, AiUserEventsService>();
 
+function normalizeOrderBy(orderBy: string): string {
+  return orderBy
+    .split(",")
+    .map((clause) => clause.trim().replace(/\s+asc$/i, "").trim())
+    .filter((clause) => clause.length > 0)
+    .join(", ");
+}
+
 export function getCachedUserEventsService(options: AiSearchModuleOptions): AiUserEventsService {
   const cacheKey = JSON.stringify({
     projectId: options.projectId,
@@ -105,6 +113,14 @@ export default class AiUserEventsService {
     
     // Google Cloud Retail protobuf expects Int32Value ({ value: number }) for ProductDetail.quantity
     const formattedEvent = { ...userEvent };
+    if (typeof formattedEvent.orderBy === "string" && formattedEvent.orderBy.trim().length > 0) {
+      const normalizedOrderBy = normalizeOrderBy(formattedEvent.orderBy);
+      if (normalizedOrderBy.length > 0) {
+        formattedEvent.orderBy = normalizedOrderBy;
+      } else {
+        delete formattedEvent.orderBy;
+      }
+    }
     if (Array.isArray(userEvent?.productDetails)) {
       formattedEvent.productDetails = userEvent.productDetails.map((pd: any) => {
         if (pd.quantity !== undefined && pd.quantity !== null) {

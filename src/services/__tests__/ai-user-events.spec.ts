@@ -144,6 +144,65 @@ describe("AiUserEventsService & Order Subscriber - Quantity Coercion", () => {
         })
       );
     });
+
+    it("should normalize ascending orderBy clauses in writeUserEvent", async () => {
+      const service = new AiUserEventsService({}, { projectId: "test-project" });
+
+      await service.writeUserEvent({
+        eventType: "search",
+        searchQuery: "shoes",
+        orderBy: "price asc",
+      });
+      expect(mockGrpcWriteUserEvent).toHaveBeenCalledWith(
+        expect.objectContaining({
+          userEvent: expect.objectContaining({
+            orderBy: "price",
+          }),
+        })
+      );
+
+      mockGrpcWriteUserEvent.mockClear();
+      await service.writeUserEvent({
+        eventType: "search",
+        searchQuery: "shoes",
+        orderBy: "rating desc, price asc",
+      });
+      expect(mockGrpcWriteUserEvent).toHaveBeenCalledWith(
+        expect.objectContaining({
+          userEvent: expect.objectContaining({
+            orderBy: "rating desc, price",
+          }),
+        })
+      );
+
+      mockGrpcWriteUserEvent.mockClear();
+      await service.writeUserEvent({
+        eventType: "search",
+        searchQuery: "shoes",
+        orderBy: "price desc",
+      });
+      expect(mockGrpcWriteUserEvent).toHaveBeenCalledWith(
+        expect.objectContaining({
+          userEvent: expect.objectContaining({
+            orderBy: "price desc",
+          }),
+        })
+      );
+
+      mockGrpcWriteUserEvent.mockClear();
+      await service.writeUserEvent({
+        eventType: "search",
+        searchQuery: "shoes",
+        orderBy: "price",
+      });
+      expect(mockGrpcWriteUserEvent).toHaveBeenCalledWith(
+        expect.objectContaining({
+          userEvent: expect.objectContaining({
+            orderBy: "price",
+          }),
+        })
+      );
+    });
   });
 
   describe("orderPlacedSubscriber line-item quantity handling", () => {

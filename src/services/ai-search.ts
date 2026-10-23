@@ -79,6 +79,19 @@ export function buildRetailFilter(filters?: string | StructuredFacetFilters): st
   return clauses.join(" AND ");
 }
 
+/**
+ * Normalizes a Google Cloud Retail API `orderBy` expression string.
+ * Google Cloud Retail API defaults to ascending order using the bare field name
+ * (e.g. `"price"`) and rejects trailing `"asc"` with `INVALID_ARGUMENT`.
+ */
+export function normalizeOrderBy(orderBy: string): string {
+  return orderBy
+    .split(",")
+    .map((clause) => clause.trim().replace(/\s+asc$/i, "").trim())
+    .filter((clause) => clause.length > 0)
+    .join(", ");
+}
+
 interface PendingProductUpdate {
   product: any;
   resolvers: Array<() => void>;
@@ -731,7 +744,10 @@ export default class AiSearchService {
 
     const orderBy = opts.orderBy ?? (typeof indexOrInput === "object" ? indexOrInput.orderBy : undefined);
     if (typeof orderBy === "string" && orderBy.trim().length > 0) {
-      searchRequest.orderBy = orderBy.trim();
+      const normalizedOrderBy = normalizeOrderBy(orderBy);
+      if (normalizedOrderBy.length > 0) {
+        searchRequest.orderBy = normalizedOrderBy;
+      }
     }
 
     const queryExpansionSpec = opts.queryExpansionSpec ?? (typeof indexOrInput === "object" ? indexOrInput.queryExpansionSpec : undefined);
