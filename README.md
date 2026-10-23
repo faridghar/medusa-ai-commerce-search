@@ -184,7 +184,7 @@ Searches the product catalog using Google Cloud Retail API.
 **Pagination, Sorting & Expansion Parameters:**
 - `pageToken`: Continuation token (`nextPageToken` from a previous search response) to fetch the next page of results (accepted at the top level or inside `options`).
 - `offset` / `pageSize`: Top-level pagination alternatives to `options.offset` / `options.skip` and `options.limit` / `options.take`.
-- `orderBy`: Ordering expression string (e.g., `"price desc"`, `"title asc"`).
+- `orderBy`: Ordering expression string (e.g., `"price desc"`, `"price"`; trailing `"asc"` such as `"price asc"` is automatically normalized to `"price"` for Google Cloud Retail API).
 - `queryExpansionSpec`: Object specification for query expansion (e.g., `{ condition: "AUTO" }`).
 - `queryExpansionCondition`: Query expansion condition string (e.g., `"AUTO"`, `"DISABLED"`), mapped to `{ condition: queryExpansionCondition }`.
 - `enableQueryExpansion`: When `true`, automatically enables `{ condition: "AUTO" }`.

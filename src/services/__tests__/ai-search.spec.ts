@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import AiSearchService from "../ai-search";
+import AiSearchService, { normalizeOrderBy } from "../ai-search";
 
 const mockSearch = vi.fn();
 
@@ -183,6 +183,76 @@ describe("AiSearchService - Pagination (pageToken & nextPageToken)", () => {
         facets: [],
         nextPageToken: "",
       });
+    });
+  });
+
+  describe("orderBy normalization", () => {
+    it("should normalize orderBy clauses with normalizeOrderBy helper", () => {
+      expect(normalizeOrderBy("price asc")).toBe("price");
+      expect(normalizeOrderBy("price ASC")).toBe("price");
+      expect(normalizeOrderBy("price")).toBe("price");
+      expect(normalizeOrderBy("price desc")).toBe("price desc");
+      expect(normalizeOrderBy("rating desc, price asc")).toBe("rating desc, price");
+    });
+
+    it("should pass 'price desc' unchanged to searchClient.search", async () => {
+      mockSearch.mockResolvedValueOnce([[], null, { results: [] }]);
+
+      await service.search("index", "shoes", { orderBy: "price desc" });
+
+      expect(mockSearch).toHaveBeenCalledWith(
+        expect.objectContaining({
+          orderBy: "price desc",
+        }),
+        expect.anything()
+      );
+    });
+
+    it("should pass 'price' unchanged to searchClient.search", async () => {
+      mockSearch.mockResolvedValueOnce([[], null, { results: [] }]);
+
+      await service.search("index", "shoes", { orderBy: "price" });
+
+      expect(mockSearch).toHaveBeenCalledWith(
+        expect.objectContaining({
+          orderBy: "price",
+        }),
+        expect.anything()
+      );
+    });
+
+    it("should normalize 'price asc', 'price ASC', and 'rating desc, price asc' before calling searchClient.search", async () => {
+      mockSearch.mockResolvedValueOnce([[], null, { results: [] }]);
+
+      await service.search("index", "shoes", { orderBy: "price asc" });
+      expect(mockSearch).toHaveBeenCalledWith(
+        expect.objectContaining({
+          orderBy: "price",
+        }),
+        expect.anything()
+      );
+
+      mockSearch.mockClear();
+      mockSearch.mockResolvedValueOnce([[], null, { results: [] }]);
+
+      await service.search("index", "shoes", { orderBy: "price ASC" });
+      expect(mockSearch).toHaveBeenCalledWith(
+        expect.objectContaining({
+          orderBy: "price",
+        }),
+        expect.anything()
+      );
+
+      mockSearch.mockClear();
+      mockSearch.mockResolvedValueOnce([[], null, { results: [] }]);
+
+      await service.search("index", "shoes", { orderBy: "rating desc, price asc" });
+      expect(mockSearch).toHaveBeenCalledWith(
+        expect.objectContaining({
+          orderBy: "rating desc, price",
+        }),
+        expect.anything()
+      );
     });
   });
 });
