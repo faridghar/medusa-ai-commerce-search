@@ -673,7 +673,7 @@ export default class AiSearchService {
    * The logic for parsing the Google Retail API response has been enhanced to handle various result structures.
    * @param {any} indexOrInput - Either the index name (string) or an object containing search parameters.
    * @param {string} [query] - The search query string (if `indexOrInput` is an index name).
-   * @param {any} [options] - Options for the search, including pagination, filters, and visitorId.
+   * @param {any} [options] - Options for the search, including pagination, filters, sorting (`orderBy`), query expansion (`queryExpansionSpec`, `queryExpansionCondition`, `enableQueryExpansion`), and `visitorId`.
    * @returns {Promise<SearchResponse>} - The search results, including hits, estimated total hits, attribution token, and facets.
    */
   async search(indexOrInput: any, query?: string, options?: any): Promise<SearchResponse> {

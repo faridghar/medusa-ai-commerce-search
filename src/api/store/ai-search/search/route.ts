@@ -3,13 +3,17 @@ import { Modules } from "@medusajs/framework/utils";
 
 /**
  * Handles AI search requests.
- * @route POST /ai-search/search
+ * @route POST /store/ai-search/search
  * @param {object} req - MedusaRequest object.
  * @param {object} req.body - Request body.
  * @param {string} [req.body.query] - The search query string (alternative to `q`).
  * @param {string} [req.body.q] - The search query string.
  * @param {string} [req.body.entity='product'] - The entity to search within (e.g., 'product').
  * @param {string} [req.body.visitorId='default-visitor'] - A unique ID for the visitor for personalization.
+ * @param {string} [req.body.orderBy] - Ordering expression string (e.g., 'price desc').
+ * @param {object} [req.body.queryExpansionSpec] - Query expansion specification object (e.g., `{ condition: 'AUTO' }`).
+ * @param {string} [req.body.queryExpansionCondition] - Query expansion condition string (e.g., 'AUTO', 'DISABLED').
+ * @param {boolean} [req.body.enableQueryExpansion] - Whether to automatically enable query expansion (`{ condition: 'AUTO' }`).
  * @param {object} [req.body.options] - General options for the search.
  * @param {object|string} [req.body.options.filters] - Filters to apply to the search results.
  * @param {Array<string|{key?: string, field?: string}>} [req.body.facets] - Facet keys or Retail facet objects to compute facets for; Retail-style facets are normalized to `facetSpecs` when `facetSpecs` is omitted.

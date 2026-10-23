@@ -280,12 +280,12 @@ Fetches personalized product recommendations for a serving configuration.
 
 Manages mapping of Medusa product options to Google Retail attributes in store metadata.
 
-- `GET /admin/ai-search/options-mapping`: Returns `{ mapping: { "color": "colorInfo", "size": "sizes" } }`.
+- `GET /admin/ai-search/options-mapping`: Returns `{ mapping: { "color": "colorInfo", "size": "sizes" }, available_options: ["color", "size"] }`.
 - `POST /admin/ai-search/options-mapping`: Saves `{ mapping: { ... } }` into store metadata.
 
 ### Admin Bulk Ingest (`POST /admin/ai-search/catalog/import`)
 
-Initiates the `initial-catalog-import` workflow in the background.
+Runs the `initial-catalog-import` workflow and returns `{ status: "completed", products: <count> }`.
 
 ---
 
