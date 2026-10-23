@@ -83,6 +83,52 @@ describe("AiUserEventsService & Order Subscriber - Quantity Coercion", () => {
       );
     });
 
+    it("should coerce BigNumber object quantities ({ numeric } and { raw: { value } }) into { value: number }", async () => {
+      const service = new AiUserEventsService({}, { projectId: "test-project" });
+      await service.writeUserEvent({
+        eventType: "purchase-complete",
+        productDetails: [
+          { product: { id: "p1" }, quantity: { numeric: 5 } as any },
+          { product: { id: "p2" }, quantity: { raw: { value: "7" } } as any },
+        ],
+      });
+
+      expect(mockGrpcWriteUserEvent).toHaveBeenCalledWith(
+        expect.objectContaining({
+          userEvent: expect.objectContaining({
+            productDetails: [
+              { product: { id: "p1" }, quantity: { value: 5 } },
+              { product: { id: "p2" }, quantity: { value: 7 } },
+            ],
+          }),
+        })
+      );
+    });
+
+    it("should reject blank strings and non-finite object values instead of coercing to 0 or NaN", async () => {
+      const service = new AiUserEventsService({}, { projectId: "test-project" });
+      await service.writeUserEvent({
+        eventType: "add-to-cart",
+        productDetails: [
+          { product: { id: "p1" }, quantity: "" as any },
+          { product: { id: "p2" }, quantity: "   " as any },
+          { product: { id: "p3" }, quantity: { value: "invalid" } as any },
+        ],
+      });
+
+      expect(mockGrpcWriteUserEvent).toHaveBeenCalledWith(
+        expect.objectContaining({
+          userEvent: expect.objectContaining({
+            productDetails: [
+              { product: { id: "p1" }, quantity: "" },
+              { product: { id: "p2" }, quantity: "   " },
+              { product: { id: "p3" }, quantity: { value: "invalid" } },
+            ],
+          }),
+        })
+      );
+    });
+
     it("should leave undefined or null quantity untouched", async () => {
       const service = new AiUserEventsService({}, { projectId: "test-project" });
       await service.writeUserEvent({
@@ -135,6 +181,11 @@ describe("AiUserEventsService & Order Subscriber - Quantity Coercion", () => {
                 quantity: { value: "4" },
               },
               {
+                id: "item_bignum_raw",
+                variant_id: "var_7",
+                quantity: { raw: { value: "8" } },
+              },
+              {
                 id: "item_zero",
                 variant_id: "var_5",
                 quantity: 0,
@@ -169,6 +220,7 @@ describe("AiUserEventsService & Order Subscriber - Quantity Coercion", () => {
             { product: { id: "var_2" }, quantity: 3 },
             { product: { id: "var_3" }, quantity: 5 },
             { product: { id: "var_4" }, quantity: 4 },
+            { product: { id: "var_7" }, quantity: 8 },
             { product: { id: "var_5" }, quantity: 1 }, // 0 falls back to 1
             { product: { id: "var_6" }, quantity: 1 }, // undefined falls back to 1
           ],

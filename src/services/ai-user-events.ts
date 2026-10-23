@@ -108,13 +108,14 @@ export default class AiUserEventsService {
     if (Array.isArray(userEvent?.productDetails)) {
       formattedEvent.productDetails = userEvent.productDetails.map((pd: any) => {
         if (pd.quantity !== undefined && pd.quantity !== null) {
-          if (typeof pd.quantity === "object" && "value" in pd.quantity) {
-            return {
-              ...pd,
-              quantity: { value: Number(pd.quantity.value) },
-            };
-          }
-          const numQty = Number(pd.quantity);
+          const rawQty =
+            typeof pd.quantity === "object"
+              ? (pd.quantity.numeric ?? pd.quantity.value ?? pd.quantity.raw?.value ?? pd.quantity)
+              : pd.quantity;
+          const numQty =
+            typeof rawQty === "string" && rawQty.trim() === ""
+              ? NaN
+              : Number(rawQty);
           if (Number.isFinite(numQty)) {
             return {
               ...pd,

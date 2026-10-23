@@ -29,9 +29,12 @@ export default async function orderPlacedHandler({
       ? order.items.map((item: any) => {
           const rawQty =
             typeof item.quantity === "object" && item.quantity !== null
-              ? (item.quantity.numeric ?? item.quantity.value ?? item.quantity)
+              ? (item.quantity.numeric ?? item.quantity.value ?? item.quantity.raw?.value ?? item.quantity)
               : item.quantity;
-          const qty = Number(rawQty);
+          const qty =
+            typeof rawQty === "string" && rawQty.trim() === ""
+              ? NaN
+              : Number(rawQty);
           return {
             product: { id: item.variant_id || item.product_id || item.id },
             quantity: Number.isFinite(qty) && qty > 0 ? qty : 1,
