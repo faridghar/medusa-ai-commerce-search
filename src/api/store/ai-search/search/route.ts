@@ -12,7 +12,7 @@ import { Modules } from "@medusajs/framework/utils";
  * @param {string} [req.body.visitorId='default-visitor'] - A unique ID for the visitor for personalization.
  * @param {object} [req.body.options] - General options for the search.
  * @param {object|string} [req.body.options.filters] - Filters to apply to the search results.
- * @param {string[]} [req.body.facets] - Facet keys to compute facets for.
+ * @param {Array<string|{key?: string, field?: string}>} [req.body.facets] - Facet keys or Retail facet objects to compute facets for; Retail-style facets are normalized to `facetSpecs` when `facetSpecs` is omitted.
  * @param {object[]} [req.body.facetSpecs] - Specific facet specifications.
  * @param {boolean} [req.body.enableDynamicFacets] - Whether to enable dynamic facets.
  * @param {object|string} [req.body.filters] - Filters to apply to the search results.
@@ -33,11 +33,37 @@ export const POST = async (
   const { query, q, options, entity, visitorId } = body;
   const searchQuery = query ?? q ?? "";
 
-  const facets = body.facets ?? options?.facets;
-  const facetSpecs = body.facetSpecs ?? options?.facetSpecs;
+  let facets = body.facets ?? options?.facets;
+  let facetSpecs = body.facetSpecs ?? options?.facetSpecs;
   const enableDynamicFacets = body.enableDynamicFacets ?? options?.enableDynamicFacets;
   const filters = body.filters ?? options?.filters;
   const filter = body.filter ?? options?.filter;
+
+  // Normalize retail facets to facetSpecs if passed under facets to prevent Medusa search validator crash
+  if (Array.isArray(facets) && facetSpecs === undefined) {
+    const hasKeyObjects = facets.some(
+      (f: any) =>
+        typeof f === "object" && f !== null && ("key" in f || "field" in f)
+    );
+    if (
+      hasKeyObjects ||
+      facets.some(
+        (f: any) =>
+          typeof f === "string" && (f.includes(".") || f === "categories")
+      )
+    ) {
+      facetSpecs = facets.map((f: any) => ({
+        facetKey: {
+          key:
+            typeof f === "object" && f !== null ? (f.key ?? f.field) : String(f),
+        },
+      }));
+      facets = undefined;
+      if (options && "facets" in options) {
+        delete options.facets;
+      }
+    }
+  }
 
   try {
     const results = await searchService.search({
