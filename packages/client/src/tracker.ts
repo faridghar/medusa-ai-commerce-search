@@ -74,7 +74,7 @@ export class RetailTracker {
       eventType: "add-to-cart",
       productDetails: [
         {
-          product: { id: input.productId },
+          product: { id: input.variantId || input.productId },
           quantity: input.quantity || 1,
         },
       ],
@@ -91,7 +91,7 @@ export class RetailTracker {
       eventType: "remove-from-cart",
       productDetails: [
         {
-          product: { id: input.productId },
+          product: { id: input.variantId || input.productId },
           quantity: input.quantity || 1,
         },
       ],

@@ -20,6 +20,8 @@ import { Modules } from "@medusajs/framework/utils";
  * @param {object[]} [req.body.facetSpecs] - Specific facet specifications.
  * @param {boolean} [req.body.enableDynamicFacets] - Whether to enable dynamic facets.
  * @param {object|string} [req.body.filters] - Filters to apply to the search results.
+ * @param {string} [req.body.pageToken] - Continuation token (`nextPageToken`) for fetching the next page of results (also accepted via `options.pageToken`).
+ * @param {number} [req.body.offset=0] - Number of items to skip for pagination (fallback to `options.offset` or `options.skip`).
  * @param {number} [req.body.options.offset=0] - Number of items to skip for pagination (alternative to `skip`).
  * @param {number} [req.body.options.skip=0] - Number of items to skip for pagination.
  * @param {number} [req.body.options.limit=20] - Maximum number of items to return for pagination (alternative to `take`).
@@ -46,6 +48,7 @@ export const POST = async (
   const enableQueryExpansion = body.enableQueryExpansion ?? options?.enableQueryExpansion;
   const filters = body.filters ?? options?.filters;
   const filter = body.filter ?? options?.filter;
+  const pageToken = body.pageToken ?? options?.pageToken;
 
   // Normalize retail facets to facetSpecs if passed under facets to prevent Medusa search validator crash
   if (Array.isArray(facets) && facetSpecs === undefined) {
@@ -84,6 +87,7 @@ export const POST = async (
       search_options: {
         visitorId: visitorId || options?.visitorId || "default-visitor",
         ...(options || {}),
+        ...(pageToken !== undefined ? { pageToken } : {}),
         ...(facets !== undefined ? { facets } : {}),
         ...(facetSpecs !== undefined ? { facetSpecs } : {}),
         ...(enableDynamicFacets !== undefined ? { enableDynamicFacets } : {}),
@@ -95,7 +99,7 @@ export const POST = async (
         ...(filter !== undefined ? { filter } : {}),
       },
       pagination: {
-        skip: options?.offset ?? options?.skip ?? 0,
+        skip: body.offset ?? options?.offset ?? options?.skip ?? 0,
         take: options?.limit ?? options?.take ?? body.pageSize ?? 20,
       },
     });

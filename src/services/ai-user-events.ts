@@ -104,13 +104,24 @@ export default class AiUserEventsService {
     const parent = `projects/${this.options_.projectId}/locations/${this.options_.location || "global"}/catalogs/${this.options_.catalogId || "default_catalog"}`;
     
     // Google Cloud Retail protobuf expects Int32Value ({ value: number }) for ProductDetail.quantity
+    const formattedEvent = { ...userEvent };
     if (Array.isArray(userEvent?.productDetails)) {
-      userEvent.productDetails = userEvent.productDetails.map((pd: any) => {
-        if (typeof pd.quantity === "number") {
-          return {
-            ...pd,
-            quantity: { value: pd.quantity },
-          };
+      formattedEvent.productDetails = userEvent.productDetails.map((pd: any) => {
+        if (pd.quantity !== undefined && pd.quantity !== null) {
+          const rawQty =
+            typeof pd.quantity === "object"
+              ? (pd.quantity.numeric ?? pd.quantity.value ?? pd.quantity.raw?.value ?? pd.quantity)
+              : pd.quantity;
+          const numQty =
+            typeof rawQty === "string" && rawQty.trim() === ""
+              ? NaN
+              : Number(rawQty);
+          if (Number.isFinite(numQty)) {
+            return {
+              ...pd,
+              quantity: { value: numQty },
+            };
+          }
         }
         return pd;
       });
@@ -118,7 +129,7 @@ export default class AiUserEventsService {
 
     const [response] = await this.userEventClient.writeUserEvent({
       parent,
-      userEvent
+      userEvent: formattedEvent,
     });
     return response;
   }
