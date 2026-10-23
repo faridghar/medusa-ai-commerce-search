@@ -1,41 +1,426 @@
 # medusa-ai-commerce-search
 
-Google AI Commerce Search (formerly Retail API / Vertex AI Search for Retail) module provider for Medusa v2.
+Google AI Commerce Search (Google Cloud Retail API / Vertex AI Search for Retail) module provider and client SDK for Medusa v2.
 
-## Module Options
+This package provides enterprise AI-powered search, product recommendations, real-time catalog synchronization, and user event tracking for Medusa v2 e-commerce platforms.
 
-The module can be configured with the following options:
+---
 
-- `projectId` (string, **required**): Your Google Cloud Project ID.
-- `location` (string, optional, default: "global"): The Google Cloud location for your Retail API resources.
-- `catalogId` (string, optional, default: "default_catalog"): The ID of your product catalog in Google Retail API.
-- `branchId` (string, optional, default: "0"): The branch ID to use for product operations.
-- `credentials` (object, optional): Google Cloud credentials object (e.g., from a service account key file).
-  - `client_email` (string): Service account client email.
-  - `private_key` (string): Service account private key.
-- `keyFilename` (string, optional): Path to a Google Cloud service account key file.
-- `servingConfigs` (Record<string, string>, optional): A map of custom serving configuration names to their IDs.
-  Example: `{ search: "default_search", "featured-products": "featured_products_config" }`.
-- `eventToggles` (object, optional): Toggles to disable specific product event processing.
-  - `disableProductCreated` (boolean): If `true`, disables processing of `product.created` events.
-  - `disableProductUpdated` (boolean): If `true`, disables processing of `product.updated` events.
-  - `disableProductDeleted` (boolean): If `true`, disables processing of `product.deleted` events.
+## Table of Contents
+
+- [Features](#features)
+- [Installation](#installation)
+- [Configuration](#configuration)
+  - [Google Cloud Retail API Credentials](#google-cloud-retail-api-credentials)
+  - [medusa-config.ts](#medusa-configts)
+  - [Module Options](#module-options)
+- [Initial Catalog Ingestion](#initial-catalog-ingestion)
+- [Store & Admin API Endpoints](#store--admin-api-endpoints)
+  - [Store Search (`POST /store/ai-search/search`)](#store-search-post-storeai-searchsearch)
+  - [Store Events (`POST /store/ai-search/events`)](#store-events-post-storeai-searchevents)
+  - [Store Recommendations (`POST /store/ai-search/recommendations`)](#store-recommendations-post-storeai-searchrecommendations)
+  - [Admin Options Mapping (`GET` & `POST /admin/ai-search/options-mapping`)](#admin-options-mapping-get--post-adminai-searchoptions-mapping)
+  - [Admin Bulk Ingest (`POST /admin/ai-search/catalog/import`)](#admin-bulk-ingest-post-adminai-searchcatalogimport)
+- [Storefront Client SDK (`medusa-ai-commerce-search-client`)](#storefront-client-sdk-medusa-ai-commerce-search-client)
+- [Real-Time Event Subscribers](#real-time-event-subscribers)
+- [Admin UI: Option Mapping](#admin-ui-option-mapping)
+- [Limitations](#limitations)
+- [License](#license)
+
+---
 
 ## Features
-- **Search Provider**: Implements Medusa v2 `ISearchService` for core catalog search workflows.
-- **Recommendations**: Serves personalized recommendations via Google AI Commerce Search serving configs.
-- **Product Catalog Ingestion**:
-  - Initial bulk import via direct inline batch API upload.
-  - Real-time incremental streaming updates via Medusa v2 event subscribers.
-  - Enhanced category handling to generate hierarchical breadcrumbs for improved search relevance.
-  - Enriched product data with collection attributes (`collection`, `collection_id`, `collection_handle`) for better filtering and categorization.
-- **User Event Tracking**:
-  - Store API endpoint for storefront browsing, search impression/click-throughs, and cart events.
-  - Automated server-side event subscribers for order placement and conversion tracking.
-- **Options to Attributes Mapping (Admin UI)**:
-  - Provides a dedicated settings page in the Medusa Admin console (`/admin/settings/ai-search`) to map Medusa product options (e.g., "size", "color") to Google Retail API system attributes (`sizes`, `colorInfo`, `materials`, `patterns`, `conditions`, `brands`) or custom attributes (`attributes.<custom_key>`), or to ignore them.
-  - Backing API routes (`GET` and `POST /admin/ai-search/options-mapping`) are available to read and persist this mapping in Medusa store metadata.
-  - This mapping is dynamically applied during product and variant indexing to ensure accurate representation in the AI Commerce Search catalog.
 
-### Limitations
-- `deleteAllDocuments` is not directly supported by Google Cloud Retail API without branch deletion. This operation will log a warning and perform no action.
+- **Semantic & AI Search**: Natural language understanding, auto-correction, query expansion, and faceted filtering powered by Google Cloud Retail API.
+- **Personalized Recommendations**: Frequently-bought-together, similar items, recommended for you, and custom serving configs.
+- **Hierarchical Catalog Ingestion**: Full parent-category hierarchies (`parent_category...`), breadcrumbs, and collection metadata (`collection.id`, `collection.title`, `collection.handle`).
+- **Real-Time Streaming Sync**: Automatic product indexing, debounced coalescing for high-frequency updates, and cascading variant deletion.
+- **Conversion & Event Tracking**: Automated server-side purchase-complete tracking and client-side browsing event analytics.
+- **Admin Option Mapping**: Map Medusa product options (e.g. `Color`, `Size`, `Material`) directly to Google Retail system attributes or custom attributes via the Medusa Admin UI.
+
+---
+
+## Installation
+
+Install the backend plugin and search provider in your Medusa backend:
+
+```bash
+npm install medusa-ai-commerce-search
+```
+
+For your storefront (Next.js, Remix, Astro, or vanilla JS), install the companion client tracker:
+
+```bash
+npm install medusa-ai-commerce-search-client
+```
+
+---
+
+## Configuration
+
+### Google Cloud Retail API Credentials
+
+Ensure you have a Google Cloud Project with the **Retail API** (or Vertex AI Search for Retail) enabled.
+You can authenticate via:
+1. **Application Default Credentials (ADC)**: When running in Google Cloud or with `GOOGLE_APPLICATION_CREDENTIALS` configured, `projectId` and `quotaProjectId` are automatically forwarded to Retail API clients.
+2. **Service Account Key File**: Specify `keyFilename: "/path/to/keyfile.json"`.
+3. **Explicit Credentials Object**: Pass `{ client_email: "...", private_key: "..." }`.
+
+### medusa-config.ts
+
+Configure `medusa-ai-commerce-search` in `medusa-config.ts` under both `modules` (as the `Modules.SEARCH` search provider) and `plugins` (to register API routes, event subscribers, and Medusa Admin extensions):
+
+```typescript
+import { defineConfig, Modules } from "@medusajs/framework/utils";
+
+export default defineConfig({
+  projectConfig: {
+    // ...
+  },
+  modules: [
+    {
+      resolve: "@medusajs/medusa/search",
+      options: {
+        providers: [
+          {
+            resolve: "medusa-ai-commerce-search",
+            id: "google-ai-search",
+            options: {
+              projectId: process.env.GOOGLE_CLOUD_PROJECT_ID || "my-gcp-project",
+              location: process.env.MEDUSA_AI_LOCATION || "global",
+              catalogId: process.env.GOOGLE_CLOUD_CATALOG_ID || "default_catalog",
+              branchId: process.env.GOOGLE_CLOUD_BRANCH_ID || "0",
+              servingConfigs: {
+                search: "default_search",
+                recommendations: "frequently_bought_together",
+                "similar-items": "similar_items",
+              },
+              // Optional credentials (or rely on Application Default Credentials):
+              // keyFilename: process.env.GOOGLE_APPLICATION_CREDENTIALS,
+              updateDebounceMs: 1000,
+            },
+          },
+        ],
+      },
+    },
+  ],
+  plugins: [
+    {
+      resolve: "medusa-ai-commerce-search",
+      options: {},
+    },
+  ],
+});
+```
+
+### Module Options
+
+| Option | Type | Default | Description |
+|---|---|---|---|
+| `projectId` | `string` | **Required** | Google Cloud Project ID. Sets `projectId` and `quotaProjectId` for ADC. |
+| `location` | `string` | `"global"` | Google Cloud Retail API location (`"global"`, `"us-central1"`, etc.). |
+| `catalogId` | `string` | `"default_catalog"` | Catalog ID in Google Retail API. |
+| `branchId` | `string` | `"0"` | Branch ID for product operations (`"0"` is default). |
+| `servingConfigs` | `Record<string, string>` | `{ search: "default_search" }` | Map of logical serving config aliases to Google Cloud placement names. |
+| `credentials` | `object` | `undefined` | Service account credentials object (`{ client_email, private_key }`). |
+| `keyFilename` | `string` | `undefined` | Absolute path to service account JSON key file. |
+| `apiEndpoint` | `string` | Derived | Custom Retail API endpoint (e.g. `"${location}-retail.googleapis.com"`). |
+| `updateDebounceMs` | `number` | `1000` | Coalesce debounce delay in milliseconds for individual product updates. |
+| `eventToggles` | `object` | `undefined` | `{ disableProductCreated, disableProductUpdated, disableProductDeleted }`. |
+
+---
+
+## Initial Catalog Ingestion
+
+To populate your Google Cloud Retail API catalog with all existing Medusa products, run the bulk import script using the Medusa CLI:
+
+```bash
+npx medusa exec ./node_modules/medusa-ai-commerce-search/dist/scripts/import-catalog.js
+```
+
+This workflow:
+- Queries Medusa products using full category hierarchies (`categories.parent_category...`) and collection metadata (`collection.id`, `collection.title`, `collection.handle`).
+- Applies product option mappings defined in Medusa Admin settings.
+- Batches products inline via `importProducts` with incremental reconciliation.
+
+Alternatively, trigger the import programmatically or from an admin tool via `POST /admin/ai-search/catalog/import`.
+
+---
+
+## Store & Admin API Endpoints
+
+### Store Search (`POST /store/ai-search/search`)
+
+Searches the product catalog using Google Cloud Retail API.
+
+**Request Body:**
+
+```json
+{
+  "q": "running shoes",
+  "visitorId": "visitor_xyz",
+  "orderBy": "price desc",
+  "enableQueryExpansion": true,
+  "filters": {
+    "categories": ["Shoes"],
+    "price": {
+      "min": 50,
+      "max": 200
+    },
+    "attributes": {
+      "sizes": ["M", "L"]
+    }
+  },
+  "facets": ["categories", "brands", "sizes"],
+  "enableDynamicFacets": true,
+  "options": {
+    "skip": 0,
+    "take": 20
+  }
+}
+```
+
+**Sorting & Expansion Parameters:**
+- `orderBy`: Ordering expression string (e.g., `"price desc"`, `"title asc"`).
+- `queryExpansionSpec`: Object specification for query expansion (e.g., `{ condition: "AUTO" }`).
+- `enableQueryExpansion`: When `true`, automatically enables `{ condition: "AUTO" }`.
+
+**Response Body:**
+
+```json
+{
+  "hits": [
+    {
+      "id": "prod_123",
+      "title": "Air Zoom Running Shoe",
+      "description": "High performance road running shoe",
+      "thumbnail": "https://...",
+      "price": 120,
+      "currency_code": "USD"
+    }
+  ],
+  "estimatedTotalHits": 42,
+  "attributionToken": "token-123",
+  "facets": [
+    {
+      "key": "categories",
+      "values": [
+        { "value": "Shoes", "count": 42 }
+      ]
+    }
+  ]
+}
+```
+
+### Store Events (`POST /store/ai-search/events`)
+
+Records storefront user events in the Google Cloud Retail API for personalization, ranking, and recommendations.
+
+**Request Body:**
+
+```json
+{
+  "userEvent": {
+    "eventType": "detail-page-view",
+    "visitorId": "visitor_xyz",
+    "productDetails": [
+      {
+        "product": { "id": "prod_123" }
+      }
+    ],
+    "uri": "/products/air-zoom-running-shoe"
+  }
+}
+```
+
+Supported event types include:
+- `search`
+- `detail-page-view`
+- `add-to-cart`
+- `remove-from-cart`
+- `category-page-view`
+- `home-page-view`
+- `shopping-cart-page-view`
+- `purchase-complete`
+
+### Store Recommendations (`POST /store/ai-search/recommendations`)
+
+Fetches personalized product recommendations for a serving configuration.
+
+**Request Body:**
+
+```json
+{
+  "servingConfig": "recommendations",
+  "userEvent": {
+    "eventType": "shopping-cart-page-view",
+    "visitorId": "visitor_xyz",
+    "productDetails": [
+      {
+        "product": { "id": "prod_123" }
+      }
+    ]
+  }
+}
+```
+
+**Response Body:**
+
+```json
+{
+  "results": [
+    { "id": "prod_456", "product": { "title": "Running Socks" } }
+  ],
+  "attributionToken": "rec-token-abc"
+}
+```
+
+### Admin Options Mapping (`GET` & `POST /admin/ai-search/options-mapping`)
+
+Manages mapping of Medusa product options to Google Retail attributes in store metadata.
+
+- `GET /admin/ai-search/options-mapping`: Returns `{ mapping: { "Color": "colorInfo.colorFamilies", "Size": "sizes" } }`.
+- `POST /admin/ai-search/options-mapping`: Saves `{ mapping: { ... } }` into store metadata.
+
+### Admin Bulk Ingest (`POST /admin/ai-search/catalog/import`)
+
+Initiates the `initial-catalog-import` workflow in the background.
+
+---
+
+## Storefront Client SDK (`medusa-ai-commerce-search-client`)
+
+`medusa-ai-commerce-search-client` is a zero-dependency client that tracks user events and manages visitor cookies automatically.
+
+### Initialization
+
+```typescript
+import { createRetailTracker } from "medusa-ai-commerce-search-client";
+
+export const tracker = createRetailTracker({
+  backendUrl: process.env.NEXT_PUBLIC_MEDUSA_BACKEND_URL || "http://localhost:9000",
+  publishableKey: process.env.NEXT_PUBLIC_MEDUSA_PUBLISHABLE_KEY,
+  // Optional custom visitor ID resolver (defaults to managed '_medusa_vid' cookie):
+  // getVisitorId: () => getCookie("_medusa_vid"),
+  // getUserId: () => authState?.customerId,
+  debug: process.env.NODE_ENV !== "production",
+});
+```
+
+### Tracking Search
+
+Pass the query, attribution token from the search response, and optionally products / product details and the URI:
+
+```typescript
+await tracker.search({
+  query: "wool jacket",
+  attributionToken: searchResponse.attributionToken,
+  uri: window.location.pathname,
+  products: ["prod_1", "prod_2"],
+  orderBy: "price asc",
+});
+```
+
+### Tracking Product Views (PDP)
+
+```typescript
+await tracker.detailPageView({
+  productId: product.id,
+  uri: window.location.pathname,
+});
+```
+
+### Tracking Cart Actions
+
+```typescript
+// Add to cart
+await tracker.addToCart({
+  productId: item.variant.product_id,
+  variantId: item.variant.id,
+  quantity: item.quantity,
+  cartId: cart.id,
+  price: item.unit_price,
+  currencyCode: cart.currency_code,
+});
+
+// Remove from cart
+await tracker.removeFromCart({
+  productId: item.variant.product_id,
+  variantId: item.variant.id,
+  quantity: item.quantity,
+  cartId: cart.id,
+});
+```
+
+### Tracking Browsing Pages
+
+```typescript
+// Home page
+await tracker.homePageView({ uri: "/" });
+
+// Category page
+await tracker.categoryPageView({
+  category: "Jackets",
+  uri: "/categories/jackets",
+});
+
+// Cart drawer or cart page
+await tracker.shoppingCartPageView({
+  cartId: cart.id,
+  items: cart.items.map((i) => ({ productId: i.product_id, quantity: i.quantity })),
+  uri: "/cart",
+});
+```
+
+### Tracking Purchases (Conversion)
+
+```typescript
+await tracker.purchaseComplete({
+  orderId: order.id,
+  revenue: order.total,
+  currencyCode: order.currency_code,
+  items: order.items.map((item) => ({
+    productId: item.product_id,
+    variantId: item.variant_id,
+    quantity: item.quantity,
+    price: item.unit_price,
+  })),
+});
+```
+
+---
+
+## Real-Time Event Subscribers
+
+1. **`order.placed`**:
+   - Queries order items, customer ID, email, total, currency, and metadata.
+   - Prefers `order.metadata.visitor_id` (or `visitorId`) before falling back to `customer_id` or `email`.
+   - Maps line items to `productDetails` with quantity and writes the `purchase-complete` event to the Google Retail API.
+   - Automatically resolves `AiUserEventsService` using configured module options if not registered in the root container.
+2. **`product.created` / `product.updated` / `product.deleted`**:
+   - Ingests or removes product documents with automatic debouncing and variant handling.
+
+---
+
+## Admin UI: Option Mapping
+
+Navigate to **Settings > AI Commerce Search** (`/admin/settings/ai-search`) in the Medusa Admin dashboard to map options like:
+- `Size` -> `sizes`
+- `Color` -> `colorInfo.colorFamilies`
+- `Brand` -> `brands`
+- `Material` -> `materials`
+- `Pattern` -> `patterns`
+- `Condition` -> `conditions`
+- Custom attributes -> `attributes.<key>`
+
+---
+
+## Limitations
+
+- `deleteAllDocuments` is not directly supported by Google Cloud Retail API without branch recreation. Deleting individual documents cascades variant deletion safely.
+
+---
+
+## License
+
+MIT © [Farid Ghar](https://github.com/faridghar)

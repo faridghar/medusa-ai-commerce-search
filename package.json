@@ -1,6 +1,7 @@
 {
   "name": "medusa-ai-commerce-search",
   "version": "1.0.0",
+  "description": "Google AI Commerce Search (Google Cloud Retail / Vertex AI Search for Retail) module provider and recommendations for Medusa v2",
   "main": "dist/index.js",
   "module": "dist/index.mjs",
   "types": "dist/index.d.ts",
@@ -31,9 +32,21 @@
     "test": "vitest run && npm --prefix packages/client test",
     "build": "node scripts/build-admin.js && tsup && tsc --emitDeclarationOnly && npm --prefix packages/client run build"
   },
-  "keywords": [],
+  "keywords": [
+    "medusa",
+    "medusa-v2",
+    "search",
+    "google-cloud-retail",
+    "vertex-ai-search",
+    "ecommerce",
+    "recommendations"
+  ],
   "author": "",
-  "license": "ISC",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/faridghar/medusa-ai-commerce-search.git"
+  },
   "type": "commonjs",
   "dependencies": {
     "@google-cloud/retail": "^5.4.0",

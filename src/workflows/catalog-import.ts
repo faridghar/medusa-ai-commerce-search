@@ -1,5 +1,6 @@
 import { createWorkflow, WorkflowResponse, createStep, StepResponse } from "@medusajs/framework/workflows-sdk";
 import { Modules } from "@medusajs/framework/utils";
+import { PRODUCT_GRAPH_FIELDS } from "./sync-product";
 
 export interface CatalogImportStepInput {
   batchSize?: number;
@@ -27,21 +28,7 @@ const importCatalogStep = createStep(
     while (hasMore) {
       const { data: products } = await query.graph({
         entity: "product",
-        fields: [
-          "id",
-          "title",
-          "handle",
-          "description",
-          "thumbnail",
-          "images.url",
-          "categories.name",
-          "tags.value",
-          "collection.title",
-          "variants.*",
-          "variants.options.value",
-          "variants.options.option.title",
-          "variants.prices.*",
-        ],
+        fields: PRODUCT_GRAPH_FIELDS,
         pagination: {
           take: batchSize,
           skip,

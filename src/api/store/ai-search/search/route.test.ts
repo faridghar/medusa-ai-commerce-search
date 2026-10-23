@@ -281,4 +281,79 @@ describe("POST /ai-search/search route", () => {
     expect(searchOptions.facets).toBeUndefined();
     expect(status).toHaveBeenCalledWith(200);
   });
+
+  it("should forward orderBy, queryExpansionSpec, and enableQueryExpansion from body into search_options", async () => {
+    const mockSearchService = {
+      search: vi.fn().mockResolvedValue({ hits: [], estimatedTotalHits: 0 }),
+    };
+
+    const req: any = {
+      scope: {
+        resolve: vi.fn((key: string) => {
+          if (key === Modules.SEARCH) return mockSearchService;
+          return null;
+        }),
+      },
+      body: {
+        query: "shoes",
+        orderBy: "price desc",
+        queryExpansionSpec: { condition: "AUTO" },
+        enableQueryExpansion: true,
+      },
+    };
+
+    const json = vi.fn();
+    const status = vi.fn().mockReturnValue({ json });
+    const res: any = { status, json };
+
+    await POST(req, res);
+
+    expect(mockSearchService.search).toHaveBeenCalledWith(
+      expect.objectContaining({
+        search_options: expect.objectContaining({
+          orderBy: "price desc",
+          queryExpansionSpec: { condition: "AUTO" },
+          enableQueryExpansion: true,
+        }),
+      })
+    );
+    expect(status).toHaveBeenCalledWith(200);
+  });
+
+  it("should forward orderBy, queryExpansionSpec, and enableQueryExpansion from options into search_options", async () => {
+    const mockSearchService = {
+      search: vi.fn().mockResolvedValue({ hits: [], estimatedTotalHits: 0 }),
+    };
+
+    const req: any = {
+      scope: {
+        resolve: vi.fn((key: string) => {
+          if (key === Modules.SEARCH) return mockSearchService;
+          return null;
+        }),
+      },
+      body: {
+        query: "shoes",
+        options: {
+          orderBy: "title asc",
+          enableQueryExpansion: true,
+        },
+      },
+    };
+
+    const json = vi.fn();
+    const status = vi.fn().mockReturnValue({ json });
+    const res: any = { status, json };
+
+    await POST(req, res);
+
+    expect(mockSearchService.search).toHaveBeenCalledWith(
+      expect.objectContaining({
+        search_options: expect.objectContaining({
+          orderBy: "title asc",
+          enableQueryExpansion: true,
+        }),
+      })
+    );
+  });
 });

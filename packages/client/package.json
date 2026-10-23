@@ -21,14 +21,20 @@
   },
   "keywords": [
     "medusa",
-    "medusa-plugin",
-    "google-cloud",
-    "retail-api",
-    "analytics",
-    "user-events"
+    "medusa-v2",
+    "search",
+    "google-cloud-retail",
+    "vertex-ai-search",
+    "ecommerce",
+    "recommendations"
   ],
   "author": "",
-  "license": "ISC",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/faridghar/medusa-ai-commerce-search.git",
+    "directory": "packages/client"
+  },
   "type": "commonjs",
   "devDependencies": {
     "@types/node": "^26.6.4",

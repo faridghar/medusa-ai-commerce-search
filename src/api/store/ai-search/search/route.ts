@@ -36,6 +36,9 @@ export const POST = async (
   let facets = body.facets ?? options?.facets;
   let facetSpecs = body.facetSpecs ?? options?.facetSpecs;
   const enableDynamicFacets = body.enableDynamicFacets ?? options?.enableDynamicFacets;
+  const orderBy = body.orderBy ?? options?.orderBy;
+  const queryExpansionSpec = body.queryExpansionSpec ?? options?.queryExpansionSpec;
+  const enableQueryExpansion = body.enableQueryExpansion ?? options?.enableQueryExpansion;
   const filters = body.filters ?? options?.filters;
   const filter = body.filter ?? options?.filter;
 
@@ -79,6 +82,9 @@ export const POST = async (
         ...(facets !== undefined ? { facets } : {}),
         ...(facetSpecs !== undefined ? { facetSpecs } : {}),
         ...(enableDynamicFacets !== undefined ? { enableDynamicFacets } : {}),
+        ...(orderBy !== undefined ? { orderBy } : {}),
+        ...(queryExpansionSpec !== undefined ? { queryExpansionSpec } : {}),
+        ...(enableQueryExpansion !== undefined ? { enableQueryExpansion } : {}),
         ...(filters !== undefined ? { filters } : {}),
         ...(filter !== undefined ? { filter } : {}),
       },

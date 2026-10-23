@@ -8,11 +8,20 @@ const mockImportProducts = vi.fn().mockResolvedValue([{
 }]);
 const mockSearch = vi.fn().mockResolvedValue([{ results: [], totalSize: 0, attributionToken: "test-token" }]);
 
+let capturedSearchClientOptions: any;
+let capturedProductClientOptions: any;
+
 vi.mock("@google-cloud/retail", () => {
   class MockSearchClient {
+    constructor(options: any) {
+      capturedSearchClientOptions = options;
+    }
     search = mockSearch;
   }
   class MockProductClient {
+    constructor(options: any) {
+      capturedProductClientOptions = options;
+    }
     deleteProduct = mockDeleteProduct;
     updateProduct = mockUpdateProduct;
     createProduct = vi.fn().mockResolvedValue([{}]);
@@ -529,6 +538,54 @@ describe("AiSearchService", () => {
         },
       ]);
       expect(result.attributionToken).toBe("raw-tok");
+    });
+
+    it("should pass projectId and quotaProjectId into clientOptions", () => {
+      new AiSearchService({}, { projectId: "gcp-proj-123" });
+      expect(capturedSearchClientOptions.projectId).toBe("gcp-proj-123");
+      expect(capturedSearchClientOptions.quotaProjectId).toBe("gcp-proj-123");
+      expect(capturedProductClientOptions.projectId).toBe("gcp-proj-123");
+      expect(capturedProductClientOptions.quotaProjectId).toBe("gcp-proj-123");
+    });
+
+    it("should set orderBy in searchRequest when provided", async () => {
+      const service = new AiSearchService({}, { projectId: "test-project" });
+      await service.search("index", "shoes", { orderBy: "price desc" });
+
+      expect(mockSearch).toHaveBeenCalledWith(
+        expect.objectContaining({
+          orderBy: "price desc",
+        }),
+        expect.anything()
+      );
+    });
+
+    it("should set queryExpansionSpec from queryExpansionSpec option", async () => {
+      const service = new AiSearchService({}, { projectId: "test-project" });
+      await service.search("index", "shoes", {
+        queryExpansionSpec: { condition: "AUTO", pinUnexpandedResults: true },
+      });
+
+      expect(mockSearch).toHaveBeenCalledWith(
+        expect.objectContaining({
+          queryExpansionSpec: { condition: "AUTO", pinUnexpandedResults: true },
+        }),
+        expect.anything()
+      );
+    });
+
+    it("should set queryExpansionSpec condition AUTO when enableQueryExpansion is true", async () => {
+      const service = new AiSearchService({}, { projectId: "test-project" });
+      await service.search("index", "shoes", {
+        enableQueryExpansion: true,
+      });
+
+      expect(mockSearch).toHaveBeenCalledWith(
+        expect.objectContaining({
+          queryExpansionSpec: { condition: "AUTO" },
+        }),
+        expect.anything()
+      );
     });
   });
 });

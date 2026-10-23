@@ -103,6 +103,10 @@ export default class AiSearchService {
     this.options_ = options;
     this.query_ = cradle.query;
     const clientOptions: any = {};
+    if (options?.projectId) {
+      clientOptions.projectId = options.projectId;
+      clientOptions.quotaProjectId = options.projectId;
+    }
     if (options?.credentials) {
       clientOptions.credentials = options.credentials;
     } else if (options?.keyFilename) {
@@ -718,6 +722,19 @@ export default class AiSearchService {
     const enableDynamic = opts.enableDynamicFacets ?? (typeof indexOrInput === "object" ? indexOrInput.enableDynamicFacets : undefined);
     if (enableDynamic) {
       searchRequest.dynamicFacetSpec = { mode: "ENABLED" };
+    }
+
+    const orderBy = opts.orderBy ?? (typeof indexOrInput === "object" ? indexOrInput.orderBy : undefined);
+    if (typeof orderBy === "string" && orderBy.trim().length > 0) {
+      searchRequest.orderBy = orderBy.trim();
+    }
+
+    const queryExpansionSpec = opts.queryExpansionSpec ?? (typeof indexOrInput === "object" ? indexOrInput.queryExpansionSpec : undefined);
+    const enableQueryExpansion = opts.enableQueryExpansion ?? (typeof indexOrInput === "object" ? indexOrInput.enableQueryExpansion : undefined);
+    if (queryExpansionSpec) {
+      searchRequest.queryExpansionSpec = queryExpansionSpec;
+    } else if (enableQueryExpansion) {
+      searchRequest.queryExpansionSpec = { condition: "AUTO" };
     }
 
     try {
