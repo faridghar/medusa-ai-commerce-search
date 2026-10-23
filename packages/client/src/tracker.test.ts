@@ -36,6 +36,58 @@ describe("RetailTracker Client", () => {
     expect(body.userEvent.visitorId).toBe("test-visitor-123");
   });
 
+  it("emits search event with normalized products array and uri", async () => {
+    const tracker = createRetailTracker({
+      backendUrl: "http://localhost:9000",
+      getVisitorId: () => "test-visitor-123",
+      fetch: mockFetch,
+    });
+
+    await tracker.search({
+      query: "wool jacket",
+      products: [
+        "prod_string_id",
+        { id: "prod_obj_1", quantity: 2 },
+        { id: "prod_obj_2" },
+      ],
+      uri: "/search?q=wool+jacket",
+    });
+
+    const body = JSON.parse(mockFetch.mock.calls[0][1].body);
+    expect(body.userEvent.eventType).toBe("search");
+    expect(body.userEvent.searchQuery).toBe("wool jacket");
+    expect(body.userEvent.uri).toBe("/search?q=wool+jacket");
+    expect(body.userEvent.productDetails).toEqual([
+      { product: { id: "prod_string_id" } },
+      { product: { id: "prod_obj_1" }, quantity: 2 },
+      { product: { id: "prod_obj_2" } },
+    ]);
+  });
+
+  it("emits search event with direct productDetails and uri", async () => {
+    const tracker = createRetailTracker({
+      backendUrl: "http://localhost:9000",
+      getVisitorId: () => "test-visitor-123",
+      fetch: mockFetch,
+    });
+
+    await tracker.search({
+      query: "sneakers",
+      productDetails: [
+        { product: { id: "prod_snk" }, quantity: 1 },
+      ],
+      uri: "/search?q=sneakers",
+    });
+
+    const body = JSON.parse(mockFetch.mock.calls[0][1].body);
+    expect(body.userEvent.eventType).toBe("search");
+    expect(body.userEvent.searchQuery).toBe("sneakers");
+    expect(body.userEvent.uri).toBe("/search?q=sneakers");
+    expect(body.userEvent.productDetails).toEqual([
+      { product: { id: "prod_snk" }, quantity: 1 },
+    ]);
+  });
+
   it("emits detailPageView without attributionToken", async () => {
     const tracker = createRetailTracker({
       backendUrl: "http://localhost:9000",

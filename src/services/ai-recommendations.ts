@@ -1,5 +1,73 @@
 import { PredictionServiceClient } from "@google-cloud/retail";
+import { Modules } from "@medusajs/framework/utils";
 import { AiSearchModuleOptions } from "../types";
+
+const recommendationsServiceCache = new Map<string, AiRecommendationsService>();
+
+export function getCachedRecommendationsService(options: AiSearchModuleOptions): AiRecommendationsService {
+  const cacheKey = JSON.stringify({
+    projectId: options.projectId,
+    location: options.location,
+    catalogId: options.catalogId,
+    branchId: options.branchId,
+    apiEndpoint: options.apiEndpoint,
+    servingConfigs: options.servingConfigs,
+    hasCredentials: Boolean(options.credentials),
+    keyFilename: options.keyFilename,
+  });
+  let instance = recommendationsServiceCache.get(cacheKey);
+  if (!instance) {
+    instance = new AiRecommendationsService({}, options);
+    recommendationsServiceCache.set(cacheKey, instance);
+  }
+  return instance;
+}
+
+export function clearRecommendationsServiceCache(): void {
+  recommendationsServiceCache.clear();
+}
+
+export function resolveAiRecommendationsService(scopeOrContainer: any): AiRecommendationsService {
+  if (scopeOrContainer && typeof scopeOrContainer.resolve === "function") {
+    try {
+      const resolved = scopeOrContainer.resolve("aiRecommendationsService");
+      if (resolved) {
+        return resolved;
+      }
+    } catch {
+      // Fall through to Modules.SEARCH resolution
+    }
+
+    try {
+      const searchService = scopeOrContainer.resolve(Modules.SEARCH);
+      const searchOptions = typeof searchService?.getOptions === "function" ? searchService.getOptions() : undefined;
+      if (searchOptions && typeof searchOptions === "object") {
+        const fullOptions: AiSearchModuleOptions = {
+          projectId: searchOptions.projectId || process.env.GOOGLE_CLOUD_PROJECT_ID || "demo-project",
+          location: searchOptions.location || process.env.MEDUSA_AI_LOCATION || "global",
+          catalogId: searchOptions.catalogId || process.env.GOOGLE_CLOUD_CATALOG_ID || "default_catalog",
+          branchId: searchOptions.branchId || process.env.GOOGLE_CLOUD_BRANCH_ID || "0",
+          servingConfigs: searchOptions.servingConfigs,
+          credentials: searchOptions.credentials,
+          keyFilename: searchOptions.keyFilename || process.env.GOOGLE_APPLICATION_CREDENTIALS,
+          apiEndpoint: searchOptions.apiEndpoint,
+        };
+        return getCachedRecommendationsService(fullOptions);
+      }
+    } catch {
+      // Fall through to env fallback
+    }
+  }
+
+  const defaultOptions: AiSearchModuleOptions = {
+    projectId: process.env.GOOGLE_CLOUD_PROJECT_ID || "demo-project",
+    location: process.env.MEDUSA_AI_LOCATION || "global",
+    catalogId: process.env.GOOGLE_CLOUD_CATALOG_ID || "default_catalog",
+    branchId: process.env.GOOGLE_CLOUD_BRANCH_ID || "0",
+    keyFilename: process.env.GOOGLE_APPLICATION_CREDENTIALS,
+  };
+  return getCachedRecommendationsService(defaultOptions);
+}
 
 export default class AiRecommendationsService {
   static identifier = "ai-recommendations";
@@ -10,6 +78,10 @@ export default class AiRecommendationsService {
   constructor(cradle: any = {}, options: AiSearchModuleOptions) {
     this.options_ = options;
     const clientOptions: any = {};
+    if (options?.projectId) {
+      clientOptions.projectId = options.projectId;
+      clientOptions.quotaProjectId = options.projectId;
+    }
     if (options.credentials) {
       clientOptions.credentials = options.credentials;
     } else if (options.keyFilename) {

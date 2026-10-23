@@ -1,7 +1,7 @@
 import { createWorkflow, WorkflowResponse, createStep, StepResponse } from "@medusajs/framework/workflows-sdk";
 import { Modules } from "@medusajs/framework/utils";
 
-const PRODUCT_GRAPH_FIELDS = [
+export const PRODUCT_GRAPH_FIELDS = [
   "id",
   "title",
   "handle",

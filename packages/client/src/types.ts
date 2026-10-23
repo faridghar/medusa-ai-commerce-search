@@ -47,6 +47,9 @@ export interface SearchEventInput {
   filter?: string;
   orderBy?: string;
   offset?: number;
+  productDetails?: Array<{ product: { id: string }; quantity?: number }>;
+  products?: Array<{ id: string; quantity?: number } | string>;
+  uri?: string;
 }
 
 export interface DetailPageViewEventInput {

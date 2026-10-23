@@ -103,6 +103,10 @@ export default class AiSearchService {
     this.options_ = options;
     this.query_ = cradle.query;
     const clientOptions: any = {};
+    if (options?.projectId) {
+      clientOptions.projectId = options.projectId;
+      clientOptions.quotaProjectId = options.projectId;
+    }
     if (options?.credentials) {
       clientOptions.credentials = options.credentials;
     } else if (options?.keyFilename) {
@@ -669,7 +673,7 @@ export default class AiSearchService {
    * The logic for parsing the Google Retail API response has been enhanced to handle various result structures.
    * @param {any} indexOrInput - Either the index name (string) or an object containing search parameters.
    * @param {string} [query] - The search query string (if `indexOrInput` is an index name).
-   * @param {any} [options] - Options for the search, including pagination, filters, and visitorId.
+   * @param {any} [options] - Options for the search, including pagination, filters, sorting (`orderBy`), query expansion (`queryExpansionSpec`, `queryExpansionCondition`, `enableQueryExpansion`), and `visitorId`.
    * @returns {Promise<SearchResponse>} - The search results, including hits, estimated total hits, attribution token, and facets.
    */
   async search(indexOrInput: any, query?: string, options?: any): Promise<SearchResponse> {
@@ -718,6 +722,22 @@ export default class AiSearchService {
     const enableDynamic = opts.enableDynamicFacets ?? (typeof indexOrInput === "object" ? indexOrInput.enableDynamicFacets : undefined);
     if (enableDynamic) {
       searchRequest.dynamicFacetSpec = { mode: "ENABLED" };
+    }
+
+    const orderBy = opts.orderBy ?? (typeof indexOrInput === "object" ? indexOrInput.orderBy : undefined);
+    if (typeof orderBy === "string" && orderBy.trim().length > 0) {
+      searchRequest.orderBy = orderBy.trim();
+    }
+
+    const queryExpansionSpec = opts.queryExpansionSpec ?? (typeof indexOrInput === "object" ? indexOrInput.queryExpansionSpec : undefined);
+    const queryExpansionCondition = opts.queryExpansionCondition ?? (typeof indexOrInput === "object" ? indexOrInput.queryExpansionCondition : undefined);
+    const enableQueryExpansion = opts.enableQueryExpansion ?? (typeof indexOrInput === "object" ? indexOrInput.enableQueryExpansion : undefined);
+    if (queryExpansionSpec) {
+      searchRequest.queryExpansionSpec = queryExpansionSpec;
+    } else if (queryExpansionCondition) {
+      searchRequest.queryExpansionSpec = { condition: queryExpansionCondition };
+    } else if (enableQueryExpansion) {
+      searchRequest.queryExpansionSpec = { condition: "AUTO" };
     }
 
     try {

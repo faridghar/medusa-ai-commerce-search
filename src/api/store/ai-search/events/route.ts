@@ -1,16 +1,11 @@
 import { MedusaRequest, MedusaResponse } from "@medusajs/framework/http";
-import AiUserEventsService from "../../../../services/ai-user-events";
+import { resolveAiUserEventsService } from "../../../../services/ai-user-events";
 
 export const POST = async (
   req: MedusaRequest,
   res: MedusaResponse
 ) => {
-  let aiUserEventsService: any;
-  try {
-    aiUserEventsService = req.scope.resolve("aiUserEventsService");
-  } catch {
-    aiUserEventsService = new AiUserEventsService({}, { projectId: process.env.GOOGLE_CLOUD_PROJECT_ID || "demo-project" } as any);
-  }
+  const aiUserEventsService = resolveAiUserEventsService(req.scope);
   const body = (req.body || {}) as any;
   const userEvent = body.userEvent || body;
 

@@ -29,6 +29,19 @@ export class RetailTracker {
    * Only search events receive the attributionToken.
    */
   async search(input: SearchEventInput): Promise<any> {
+    let productDetails = input.productDetails;
+    if (!productDetails && input.products) {
+      productDetails = input.products.map((item) => {
+        if (typeof item === "string") {
+          return { product: { id: item } };
+        }
+        return {
+          product: { id: item.id },
+          ...(item.quantity !== undefined ? { quantity: item.quantity } : {}),
+        };
+      });
+    }
+
     return this.emit({
       eventType: "search",
       searchQuery: input.query,
@@ -37,6 +50,8 @@ export class RetailTracker {
       filter: input.filter,
       orderBy: input.orderBy,
       offset: input.offset,
+      ...(productDetails ? { productDetails } : {}),
+      uri: input.uri,
     });
   }
 
