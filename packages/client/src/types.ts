@@ -189,5 +189,6 @@ export interface SearchResponse {
   estimatedTotalHits: number;
   attributionToken?: string;
   facets?: SearchFacet[];
+  nextPageToken?: string;
 }
 

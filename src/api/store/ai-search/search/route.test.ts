@@ -360,4 +360,78 @@ describe("POST /ai-search/search route", () => {
       })
     );
   });
+
+  it("should forward pageToken and top-level offset to searchService", async () => {
+    const mockSearchService = {
+      search: vi.fn().mockResolvedValue({ hits: [], estimatedTotalHits: 0, nextPageToken: "token_next" }),
+    };
+
+    const req: any = {
+      scope: {
+        resolve: vi.fn((key: string) => {
+          if (key === Modules.SEARCH) return mockSearchService;
+          return null;
+        }),
+      },
+      body: {
+        query: "boots",
+        pageToken: "token_abc_123",
+        offset: 40,
+      },
+    };
+
+    const json = vi.fn();
+    const status = vi.fn().mockReturnValue({ json });
+    const res: any = { status, json };
+
+    await POST(req, res);
+
+    expect(mockSearchService.search).toHaveBeenCalledWith(
+      expect.objectContaining({
+        search_options: expect.objectContaining({
+          pageToken: "token_abc_123",
+        }),
+        pagination: expect.objectContaining({
+          skip: 40,
+        }),
+      })
+    );
+    expect(status).toHaveBeenCalledWith(200);
+    expect(json).toHaveBeenCalledWith({ hits: [], estimatedTotalHits: 0, nextPageToken: "token_next" });
+  });
+
+  it("should support pageToken from nested options", async () => {
+    const mockSearchService = {
+      search: vi.fn().mockResolvedValue({ hits: [], estimatedTotalHits: 0 }),
+    };
+
+    const req: any = {
+      scope: {
+        resolve: vi.fn((key: string) => {
+          if (key === Modules.SEARCH) return mockSearchService;
+          return null;
+        }),
+      },
+      body: {
+        query: "sandals",
+        options: {
+          pageToken: "options_token_456",
+        },
+      },
+    };
+
+    const json = vi.fn();
+    const status = vi.fn().mockReturnValue({ json });
+    const res: any = { status, json };
+
+    await POST(req, res);
+
+    expect(mockSearchService.search).toHaveBeenCalledWith(
+      expect.objectContaining({
+        search_options: expect.objectContaining({
+          pageToken: "options_token_456",
+        }),
+      })
+    );
+  });
 });

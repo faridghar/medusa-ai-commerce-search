@@ -707,6 +707,11 @@ export default class AiSearchService {
       filter: filterString,
     };
 
+    const pageToken = opts.pageToken ?? (typeof indexOrInput === "object" ? indexOrInput.pageToken : undefined);
+    if (typeof pageToken === "string" && pageToken.trim().length > 0) {
+      searchRequest.pageToken = pageToken.trim();
+    }
+
     const facetSpecs = opts.facetSpecs ?? (typeof indexOrInput === "object" ? indexOrInput.facetSpecs : undefined);
     if (facetSpecs !== undefined) {
       searchRequest.facetSpecs = facetSpecs;
@@ -749,25 +754,32 @@ export default class AiSearchService {
       let items: any[];
       let totalHits: number;
       let token: string = "";
+      let nextPageToken: string = "";
 
       if (rawResponse) {
         items = Array.isArray(results) ? results : (rawResponse.results || []);
         totalHits = rawResponse.totalSize ?? items.length;
         token = rawResponse.attributionToken || "";
+        nextPageToken = rawResponse.nextPageToken || "";
       } else if (results && typeof results === "object") {
         if (Array.isArray(results)) {
           if (results.length === 1 && results[0] && typeof results[0] === "object" && ("attributionToken" in results[0] || "results" in results[0])) {
             items = results[0].results || [];
             totalHits = results[0].totalSize ?? items.length;
             token = results[0].attributionToken || "";
+            nextPageToken = results[0].nextPageToken || "";
           } else {
             items = results;
             totalHits = results.length;
+            if (results[0] && typeof results[0] === "object") {
+              nextPageToken = results[0].nextPageToken || "";
+            }
           }
         } else {
           items = (results as any).results || [];
           totalHits = (results as any).totalSize ?? items.length;
           token = (results as any).attributionToken || "";
+          nextPageToken = (results as any).nextPageToken || "";
         }
       } else {
         items = [];
@@ -833,6 +845,7 @@ export default class AiSearchService {
         estimatedTotalHits: totalHits,
         attributionToken: token,
         facets,
+        nextPageToken,
       };
     } catch (err: any) {
       if (err.message?.includes("PERMISSION_DENIED") || err.message?.includes("UNAUTHENTICATED") || err.message?.includes("NOT_FOUND")) {
@@ -842,6 +855,7 @@ export default class AiSearchService {
           estimatedTotalHits: 0,
           attributionToken: "",
           facets: [],
+          nextPageToken: "",
         };
       }
       throw err;

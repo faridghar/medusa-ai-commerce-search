@@ -46,6 +46,7 @@ export const POST = async (
   const enableQueryExpansion = body.enableQueryExpansion ?? options?.enableQueryExpansion;
   const filters = body.filters ?? options?.filters;
   const filter = body.filter ?? options?.filter;
+  const pageToken = body.pageToken ?? options?.pageToken;
 
   // Normalize retail facets to facetSpecs if passed under facets to prevent Medusa search validator crash
   if (Array.isArray(facets) && facetSpecs === undefined) {
@@ -84,6 +85,7 @@ export const POST = async (
       search_options: {
         visitorId: visitorId || options?.visitorId || "default-visitor",
         ...(options || {}),
+        ...(pageToken !== undefined ? { pageToken } : {}),
         ...(facets !== undefined ? { facets } : {}),
         ...(facetSpecs !== undefined ? { facetSpecs } : {}),
         ...(enableDynamicFacets !== undefined ? { enableDynamicFacets } : {}),
@@ -95,7 +97,7 @@ export const POST = async (
         ...(filter !== undefined ? { filter } : {}),
       },
       pagination: {
-        skip: options?.offset ?? options?.skip ?? 0,
+        skip: body.offset ?? options?.offset ?? options?.skip ?? 0,
         take: options?.limit ?? options?.take ?? body.pageSize ?? 20,
       },
     });
