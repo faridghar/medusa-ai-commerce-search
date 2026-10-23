@@ -730,9 +730,12 @@ export default class AiSearchService {
     }
 
     const queryExpansionSpec = opts.queryExpansionSpec ?? (typeof indexOrInput === "object" ? indexOrInput.queryExpansionSpec : undefined);
+    const queryExpansionCondition = opts.queryExpansionCondition ?? (typeof indexOrInput === "object" ? indexOrInput.queryExpansionCondition : undefined);
     const enableQueryExpansion = opts.enableQueryExpansion ?? (typeof indexOrInput === "object" ? indexOrInput.enableQueryExpansion : undefined);
     if (queryExpansionSpec) {
       searchRequest.queryExpansionSpec = queryExpansionSpec;
+    } else if (queryExpansionCondition) {
+      searchRequest.queryExpansionSpec = { condition: queryExpansionCondition };
     } else if (enableQueryExpansion) {
       searchRequest.queryExpansionSpec = { condition: "AUTO" };
     }

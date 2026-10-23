@@ -282,7 +282,7 @@ describe("POST /ai-search/search route", () => {
     expect(status).toHaveBeenCalledWith(200);
   });
 
-  it("should forward orderBy, queryExpansionSpec, and enableQueryExpansion from body into search_options", async () => {
+  it("should forward orderBy, queryExpansionSpec, queryExpansionCondition, and enableQueryExpansion from body into search_options", async () => {
     const mockSearchService = {
       search: vi.fn().mockResolvedValue({ hits: [], estimatedTotalHits: 0 }),
     };
@@ -298,6 +298,7 @@ describe("POST /ai-search/search route", () => {
         query: "shoes",
         orderBy: "price desc",
         queryExpansionSpec: { condition: "AUTO" },
+        queryExpansionCondition: "AUTO",
         enableQueryExpansion: true,
       },
     };
@@ -313,6 +314,7 @@ describe("POST /ai-search/search route", () => {
         search_options: expect.objectContaining({
           orderBy: "price desc",
           queryExpansionSpec: { condition: "AUTO" },
+          queryExpansionCondition: "AUTO",
           enableQueryExpansion: true,
         }),
       })
@@ -320,7 +322,7 @@ describe("POST /ai-search/search route", () => {
     expect(status).toHaveBeenCalledWith(200);
   });
 
-  it("should forward orderBy, queryExpansionSpec, and enableQueryExpansion from options into search_options", async () => {
+  it("should forward orderBy, queryExpansionSpec, queryExpansionCondition, and enableQueryExpansion from options into search_options", async () => {
     const mockSearchService = {
       search: vi.fn().mockResolvedValue({ hits: [], estimatedTotalHits: 0 }),
     };
@@ -336,6 +338,7 @@ describe("POST /ai-search/search route", () => {
         query: "shoes",
         options: {
           orderBy: "title asc",
+          queryExpansionCondition: "DISABLED",
           enableQueryExpansion: true,
         },
       },
@@ -351,6 +354,7 @@ describe("POST /ai-search/search route", () => {
       expect.objectContaining({
         search_options: expect.objectContaining({
           orderBy: "title asc",
+          queryExpansionCondition: "DISABLED",
           enableQueryExpansion: true,
         }),
       })

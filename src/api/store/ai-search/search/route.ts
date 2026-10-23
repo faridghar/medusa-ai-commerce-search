@@ -38,6 +38,7 @@ export const POST = async (
   const enableDynamicFacets = body.enableDynamicFacets ?? options?.enableDynamicFacets;
   const orderBy = body.orderBy ?? options?.orderBy;
   const queryExpansionSpec = body.queryExpansionSpec ?? options?.queryExpansionSpec;
+  const queryExpansionCondition = body.queryExpansionCondition ?? options?.queryExpansionCondition;
   const enableQueryExpansion = body.enableQueryExpansion ?? options?.enableQueryExpansion;
   const filters = body.filters ?? options?.filters;
   const filter = body.filter ?? options?.filter;
@@ -84,6 +85,7 @@ export const POST = async (
         ...(enableDynamicFacets !== undefined ? { enableDynamicFacets } : {}),
         ...(orderBy !== undefined ? { orderBy } : {}),
         ...(queryExpansionSpec !== undefined ? { queryExpansionSpec } : {}),
+        ...(queryExpansionCondition !== undefined ? { queryExpansionCondition } : {}),
         ...(enableQueryExpansion !== undefined ? { enableQueryExpansion } : {}),
         ...(filters !== undefined ? { filters } : {}),
         ...(filter !== undefined ? { filter } : {}),

@@ -183,6 +183,7 @@ Searches the product catalog using Google Cloud Retail API.
 **Sorting & Expansion Parameters:**
 - `orderBy`: Ordering expression string (e.g., `"price desc"`, `"title asc"`).
 - `queryExpansionSpec`: Object specification for query expansion (e.g., `{ condition: "AUTO" }`).
+- `queryExpansionCondition`: Query expansion condition string (e.g., `"AUTO"`, `"DISABLED"`), mapped to `{ condition: queryExpansionCondition }`.
 - `enableQueryExpansion`: When `true`, automatically enables `{ condition: "AUTO" }`.
 
 **Response Body:**
@@ -279,7 +280,7 @@ Fetches personalized product recommendations for a serving configuration.
 
 Manages mapping of Medusa product options to Google Retail attributes in store metadata.
 
-- `GET /admin/ai-search/options-mapping`: Returns `{ mapping: { "Color": "colorInfo.colorFamilies", "Size": "sizes" } }`.
+- `GET /admin/ai-search/options-mapping`: Returns `{ mapping: { "color": "colorInfo", "size": "sizes" } }`.
 - `POST /admin/ai-search/options-mapping`: Saves `{ mapping: { ... } }` into store metadata.
 
 ### Admin Bulk Ingest (`POST /admin/ai-search/catalog/import`)
@@ -405,12 +406,12 @@ await tracker.purchaseComplete({
 ## Admin UI: Option Mapping
 
 Navigate to **Settings > AI Commerce Search** (`/admin/settings/ai-search`) in the Medusa Admin dashboard to map options like:
-- `Size` -> `sizes`
-- `Color` -> `colorInfo.colorFamilies`
-- `Brand` -> `brands`
-- `Material` -> `materials`
-- `Pattern` -> `patterns`
-- `Condition` -> `conditions`
+- `size` -> `sizes`
+- `color` -> `colorInfo`
+- `brand` -> `brands`
+- `material` -> `materials`
+- `pattern` -> `patterns`
+- `condition` -> `conditions`
 - Custom attributes -> `attributes.<key>`
 
 ---

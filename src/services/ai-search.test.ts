@@ -587,6 +587,35 @@ describe("AiSearchService", () => {
         expect.anything()
       );
     });
+
+    it("should set queryExpansionSpec from queryExpansionCondition when provided", async () => {
+      const service = new AiSearchService({}, { projectId: "test-project" });
+      await service.search("index", "shoes", {
+        queryExpansionCondition: "AUTO",
+      });
+
+      expect(mockSearch).toHaveBeenCalledWith(
+        expect.objectContaining({
+          queryExpansionSpec: { condition: "AUTO" },
+        }),
+        expect.anything()
+      );
+    });
+
+    it("should support queryExpansionCondition on top-level indexOrInput object", async () => {
+      const service = new AiSearchService({}, { projectId: "test-project" });
+      await service.search({
+        query: "shoes",
+        queryExpansionCondition: "DISABLED",
+      });
+
+      expect(mockSearch).toHaveBeenCalledWith(
+        expect.objectContaining({
+          queryExpansionSpec: { condition: "DISABLED" },
+        }),
+        expect.anything()
+      );
+    });
   });
 });
 
