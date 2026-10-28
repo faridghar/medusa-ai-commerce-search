@@ -5,6 +5,7 @@ import * as os from "node:os";
 import {
   parseCliArgs,
   getHelpText,
+  defaultExecFn,
   checkGcloudInstalled,
   getGcloudAuthAccount,
   listProjects,
@@ -15,6 +16,9 @@ import {
   listBillingAccounts,
   linkBilling,
   enableServices,
+  enableApis,
+  formatProjectParent,
+  ProjectInfo,
   checkServiceAccountExists,
   createServiceAccount,
   bindServiceAccountRole,
@@ -115,6 +119,44 @@ describe("setup CLI - argument parsing", () => {
   });
 });
 
+describe("setup CLI - defaultExecFn and subprocess timeout", () => {
+  it("defaultExecFn: executes command and captures stdout/stderr", async () => {
+    const res = await defaultExecFn("node", ["-e", 'console.log("hello stdout"); console.error("hello stderr")']);
+    expect(res.code).toBe(0);
+    expect(res.stdout).toContain("hello stdout");
+    expect(res.stderr).toContain("hello stderr");
+  });
+
+  it("defaultExecFn: passes input to stdin", async () => {
+    const res = await defaultExecFn(
+      "node",
+      ["-e", 'process.stdin.on("data", (d) => process.stdout.write("received:" + d))'],
+      { input: "test-stdin" }
+    );
+    expect(res.code).toBe(0);
+    expect(res.stdout).toBe("received:test-stdin");
+  });
+
+  it("defaultExecFn: handles process spawn errors gracefully", async () => {
+    const res = await defaultExecFn("nonexistent-command-xyz-12345", []);
+    expect(res.code).toBe(1);
+    expect(res.stderr).toBeTruthy();
+  });
+
+  it("defaultExecFn: terminates hanging process when timeoutMs is exceeded", async () => {
+    const startTime = Date.now();
+    const res = await defaultExecFn(
+      "node",
+      ["-e", 'setInterval(() => {}, 1000)'],
+      { timeoutMs: 150 }
+    );
+    const elapsed = Date.now() - startTime;
+    expect(elapsed).toBeLessThan(2500);
+    expect(res.code).toBe(124);
+    expect(res.stderr).toContain("Command timed out after 150ms: node -e setInterval(() => {}, 1000)");
+  });
+});
+
 describe("setup CLI - GCP and gcloud operations", () => {
   it("checkGcloudInstalled: returns true when exit code is 0", async () => {
     const mockExec: ExecFn = vi.fn().mockResolvedValue({ stdout: "Google Cloud SDK 480.0.0", stderr: "", code: 0 });
@@ -140,18 +182,58 @@ describe("setup CLI - GCP and gcloud operations", () => {
     expect(await getGcloudAuthAccount(emptyExec)).toBeNull();
   });
 
-  it("listProjects: parses JSON list of active projects", async () => {
+  it("listProjects: parses JSON list of active projects including parent info", async () => {
     const mockExec: ExecFn = vi.fn().mockResolvedValue({
       stdout: JSON.stringify([
-        { projectId: "p1", name: "Project One" },
-        { projectId: "p2", name: "Project Two" },
+        {
+          projectId: "p1",
+          name: "Project One",
+          parent: { id: "181728303305", type: "organization" },
+        },
+        {
+          projectId: "p2",
+          name: "Project Two",
+          parent: { id: "987654", type: "folder" },
+        },
+        {
+          projectId: "p3",
+          name: "Project Three",
+        },
       ]),
       stderr: "",
       code: 0,
     });
     const projects = await listProjects(mockExec);
-    expect(projects).toHaveLength(2);
-    expect(projects[0]).toEqual({ projectId: "p1", name: "Project One" });
+    expect(projects).toHaveLength(3);
+    expect(mockExec).toHaveBeenCalledWith("gcloud", [
+      "projects",
+      "list",
+      "--filter=lifecycleState:ACTIVE",
+      "--format=json(projectId,name,parent.id,parent.type)",
+    ]);
+    expect(projects[0]).toEqual({
+      projectId: "p1",
+      name: "Project One",
+      parent: { id: "181728303305", type: "organization" },
+    });
+    expect(projects[1]).toEqual({
+      projectId: "p2",
+      name: "Project Two",
+      parent: { id: "987654", type: "folder" },
+    });
+    expect(projects[2]).toEqual({
+      projectId: "p3",
+      name: "Project Three",
+    });
+  });
+
+  it("formatProjectParent: formats parent organization, folder, and handles missing parent", () => {
+    expect(formatProjectParent({ id: "181728303305", type: "organization" })).toBe(" [org: 181728303305]");
+    expect(formatProjectParent({ id: "987654", type: "folder" })).toBe(" [folder: 987654]");
+    expect(formatProjectParent({ id: "181728303305" })).toBe(" [org: 181728303305]");
+    expect(formatProjectParent(undefined)).toBe("");
+    expect(formatProjectParent({})).toBe("");
+    expect(formatProjectParent({ type: "organization" })).toBe("");
   });
 
   it("describeProject: returns project details if found", async () => {
@@ -181,7 +263,7 @@ describe("setup CLI - GCP and gcloud operations", () => {
     await expect(createProject("dup-proj", undefined, mockExec)).rejects.toThrow("Failed to create Google Cloud project");
   });
 
-  it("checkBilling: parses enabled and account name", async () => {
+  it("checkBilling: passes --billing-project and --quiet, parses enabled and account name", async () => {
     const enabledExec: ExecFn = vi.fn().mockResolvedValue({
       stdout: JSON.stringify({ billingEnabled: true, billingAccountName: "billingAccounts/010101-202020-303030" }),
       stderr: "",
@@ -189,6 +271,15 @@ describe("setup CLI - GCP and gcloud operations", () => {
     });
     const res = await checkBilling("p1", enabledExec);
     expect(res).toEqual({ enabled: true, account: "010101-202020-303030" });
+    expect(enabledExec).toHaveBeenCalledWith("gcloud", [
+      "billing",
+      "projects",
+      "describe",
+      "p1",
+      "--billing-project=p1",
+      "--quiet",
+      "--format=json(billingAccountName,billingEnabled)",
+    ]);
 
     const disabledExec: ExecFn = vi.fn().mockResolvedValue({
       stdout: JSON.stringify({ billingEnabled: false }),
@@ -199,19 +290,76 @@ describe("setup CLI - GCP and gcloud operations", () => {
     expect(res2).toEqual({ enabled: false, account: undefined });
   });
 
-  it("listBillingAccounts & linkBilling: properly formats IDs and links", async () => {
-    const listExec: ExecFn = vi.fn().mockResolvedValue({
+  it("checkBilling: gracefully returns { enabled: false } when exit code is non-zero or error indicates disabled/denied", async () => {
+    const nonZeroExec: ExecFn = vi.fn().mockResolvedValue({
+      stdout: "",
+      stderr: "ERROR: (gcloud.billing.projects.describe) Project [bad-proj] not found.",
+      code: 1,
+    });
+    expect(await checkBilling("bad-proj", nonZeroExec)).toEqual({ enabled: false });
+
+    const serviceDisabledExec: ExecFn = vi.fn().mockResolvedValue({
+      stdout: "",
+      stderr: "ERROR: (gcloud.billing.projects.describe) Cloud Billing API has not been used in project bad-proj before or it is disabled (SERVICE_DISABLED).",
+      code: 1,
+    });
+    expect(await checkBilling("bad-proj", serviceDisabledExec)).toEqual({ enabled: false });
+
+    const permissionDeniedExec: ExecFn = vi.fn().mockResolvedValue({
+      stdout: "",
+      stderr: "ERROR: (gcloud.billing.projects.describe) User lacks permission (PERMISSION_DENIED).",
+      code: 1,
+    });
+    expect(await checkBilling("bad-proj", permissionDeniedExec)).toEqual({ enabled: false });
+
+    const throwingExec: ExecFn = vi.fn().mockRejectedValue(new Error("Subprocess failed"));
+    expect(await checkBilling("bad-proj", throwingExec)).toEqual({ enabled: false });
+  });
+
+  it("listBillingAccounts: supports optional projectId and passes --quiet and --billing-project", async () => {
+    const listExecWithoutProject: ExecFn = vi.fn().mockResolvedValue({
       stdout: JSON.stringify([
         { name: "billingAccounts/012345-ABCDEF-678901", displayName: "Primary Billing", open: true },
       ]),
       stderr: "",
       code: 0,
     });
-    const accounts = await listBillingAccounts(listExec);
-    expect(accounts).toEqual([
+    const accounts1 = await listBillingAccounts(listExecWithoutProject);
+    expect(accounts1).toEqual([
       { id: "012345-ABCDEF-678901", displayName: "Primary Billing" },
     ]);
+    expect(listExecWithoutProject).toHaveBeenCalledWith("gcloud", [
+      "billing",
+      "accounts",
+      "list",
+      "--filter=open=true",
+      "--quiet",
+      "--format=json(name,displayName,open)",
+    ]);
 
+    const listExecWithProject: ExecFn = vi.fn().mockResolvedValue({
+      stdout: JSON.stringify([
+        { name: "billingAccounts/999999-AAAAAA-111111", displayName: "Org Billing", open: true },
+      ]),
+      stderr: "",
+      code: 0,
+    });
+    const accounts2 = await listBillingAccounts(listExecWithProject, "my-target-proj");
+    expect(accounts2).toEqual([
+      { id: "999999-AAAAAA-111111", displayName: "Org Billing" },
+    ]);
+    expect(listExecWithProject).toHaveBeenCalledWith("gcloud", [
+      "billing",
+      "accounts",
+      "list",
+      "--filter=open=true",
+      "--quiet",
+      "--billing-project=my-target-proj",
+      "--format=json(name,displayName,open)",
+    ]);
+  });
+
+  it("linkBilling: passes --quiet and links billing account", async () => {
     const linkExec: ExecFn = vi.fn().mockResolvedValue({ stdout: "", stderr: "", code: 0 });
     await linkBilling("my-proj", "billingAccounts/012345-ABCDEF-678901", linkExec);
     expect(linkExec).toHaveBeenCalledWith("gcloud", [
@@ -220,10 +368,11 @@ describe("setup CLI - GCP and gcloud operations", () => {
       "link",
       "my-proj",
       "--billing-account=012345-ABCDEF-678901",
+      "--quiet",
     ]);
   });
 
-  it("enableServices: enables retail and serviceusage APIs", async () => {
+  it("enableServices & enableApis: enables retail and serviceusage APIs with --quiet", async () => {
     const mockExec: ExecFn = vi.fn().mockResolvedValue({ stdout: "", stderr: "", code: 0 });
     await enableServices("my-proj", ["retail.googleapis.com", "serviceusage.googleapis.com"], mockExec);
     expect(mockExec).toHaveBeenCalledWith("gcloud", [
@@ -232,7 +381,10 @@ describe("setup CLI - GCP and gcloud operations", () => {
       "retail.googleapis.com",
       "serviceusage.googleapis.com",
       "--project=my-proj",
+      "--quiet",
     ]);
+
+    expect(enableApis).toBe(enableServices);
   });
 
   it("checkServiceAccountExists & createServiceAccount & bindServiceAccountRole", async () => {
@@ -538,6 +690,52 @@ describe("setup CLI - runSetupWizard orchestration", () => {
     // In dry run, services enable, keys create, etc. should not be called
     expect(executedCommands.some((c) => c.args[0] === "services" && c.args[1] === "enable")).toBe(false);
     expect(executedCommands.some((c) => c.args[0] === "iam" && c.args[2] === "keys")).toBe(false);
+  });
+
+  it("displays parent org context when listing available projects", async () => {
+    const io = createMockIO();
+    const mockExec: ExecFn = vi.fn().mockImplementation(async (cmd, args) => {
+      if (args[0] === "--version") return { stdout: "Google Cloud SDK 480.0.0", stderr: "", code: 0 };
+      if (args[0] === "auth" && args[1] === "list") return { stdout: "dev@example.com", stderr: "", code: 0 };
+      if (args[0] === "projects" && args[1] === "list") {
+        return {
+          stdout: JSON.stringify([
+            {
+              projectId: "raneen-magento-media",
+              name: "Raneen Magento Media",
+              parent: { id: "181728303305", type: "organization" },
+            },
+          ]),
+          stderr: "",
+          code: 0,
+        };
+      }
+      if (args[0] === "config" && args[1] === "set") return { stdout: "", stderr: "", code: 0 };
+      if (args[0] === "billing" && args[1] === "projects") {
+        return { stdout: JSON.stringify({ billingEnabled: true }), stderr: "", code: 0 };
+      }
+      if (args[0] === "services" && args[1] === "enable") return { stdout: "", stderr: "", code: 0 };
+      if (args[0] === "iam" && args[1] === "service-accounts" && args[2] === "describe") {
+        return { stdout: "", stderr: "", code: 0 };
+      }
+      return { stdout: "", stderr: "", code: 0 };
+    });
+
+    (io.prompt as any).mockResolvedValueOnce("1"); // select project 1
+
+    await runSetupWizard(
+      {
+        keyPath,
+        envFile,
+        skipCatalogVerify: true,
+      },
+      io,
+      mockExec
+    );
+
+    expect(
+      io.logs.some((l) => l.includes("[1] raneen-magento-media (Raneen Magento Media) [org: 181728303305]"))
+    ).toBe(true);
   });
 });
 
