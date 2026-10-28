@@ -23,6 +23,8 @@ import {
   createServiceAccount,
   bindServiceAccountRole,
   createServiceAccountKey,
+  isPropagationError,
+  IamRetryOptions,
   updateEnvContent,
   updateEnvFile,
   updateGitignore,
@@ -549,6 +551,7 @@ describe("setup CLI - GCP and gcloud operations", () => {
       "proj",
       `--member=serviceAccount:${email}`,
       "--role=roles/retail.admin",
+      "--quiet",
     ]);
   });
 
@@ -563,7 +566,16 @@ describe("setup CLI - GCP and gcloud operations", () => {
     });
 
     await createServiceAccountKey("proj", "sa@proj.iam.gserviceaccount.com", keyPath, keyExec);
-    expect(keyExec).toHaveBeenCalled();
+    expect(keyExec).toHaveBeenCalledWith("gcloud", [
+      "iam",
+      "service-accounts",
+      "keys",
+      "create",
+      keyPath,
+      "--iam-account=sa@proj.iam.gserviceaccount.com",
+      "--project=proj",
+      "--quiet",
+    ]);
     expect(fs.existsSync(keyPath)).toBe(true);
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
@@ -1463,6 +1475,495 @@ describe("setup CLI - interactive project selection with default suggestion on e
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("setup CLI - IAM propagation retry handling", () => {
+  describe("isPropagationError", () => {
+    it("detects error signatures for IAM replication delay", () => {
+      expect(
+        isPropagationError(
+          "INVALID_ARGUMENT: Service account sa@proj.iam.gserviceaccount.com does not exist."
+        )
+      ).toBe(true);
+      expect(isPropagationError("Service account does not exist")).toBe(true);
+      expect(
+        isPropagationError(
+          "ERROR: (gcloud.iam.service-accounts.keys.create) NOT_FOUND: Service account sa@proj.iam.gserviceaccount.com not found"
+        )
+      ).toBe(true);
+      expect(isPropagationError("Service account not found.")).toBe(true);
+      expect(isPropagationError("NOT_FOUND: The resource was not found")).toBe(true);
+      expect(isPropagationError("Error: INVALID_ARGUMENT")).toBe(true);
+    });
+
+    it("rejects non-propagation errors", () => {
+      expect(
+        isPropagationError("PERMISSION_DENIED: The caller does not have permission")
+      ).toBe(false);
+      expect(isPropagationError("ALREADY_EXISTS: Resource already exists")).toBe(false);
+      expect(isPropagationError("UNAUTHENTICATED: Request is missing authentication")).toBe(
+        false
+      );
+      expect(isPropagationError("")).toBe(false);
+      expect(isPropagationError(null)).toBe(false);
+      expect(isPropagationError(undefined)).toBe(false);
+    });
+  });
+
+  describe("bindServiceAccountRole", () => {
+    it("succeeds on first attempt without retrying", async () => {
+      const mockExec: ExecFn = vi
+        .fn()
+        .mockResolvedValue({ stdout: "Updated IAM policy", stderr: "", code: 0 });
+      const onRetry = vi.fn();
+
+      await bindServiceAccountRole(
+        "test-proj",
+        "sa@test-proj.iam.gserviceaccount.com",
+        "roles/retail.admin",
+        mockExec,
+        {
+          onRetry,
+        }
+      );
+
+      expect(mockExec).toHaveBeenCalledTimes(1);
+      expect(mockExec).toHaveBeenCalledWith("gcloud", [
+        "projects",
+        "add-iam-policy-binding",
+        "test-proj",
+        "--member=serviceAccount:sa@test-proj.iam.gserviceaccount.com",
+        "--role=roles/retail.admin",
+        "--quiet",
+      ]);
+      expect(onRetry).not.toHaveBeenCalled();
+    });
+
+    it("retries on INVALID_ARGUMENT / does not exist and succeeds once exit code is 0", async () => {
+      let callCount = 0;
+      const delays: number[] = [];
+      const sleepFn = vi.fn(async (ms: number) => {
+        delays.push(ms);
+      });
+      const onRetry = vi.fn();
+
+      const mockExec: ExecFn = vi.fn().mockImplementation(async () => {
+        callCount++;
+        if (callCount < 3) {
+          return {
+            stdout: "",
+            stderr:
+              "ERROR: (gcloud.projects.add-iam-policy-binding) INVALID_ARGUMENT: Service account sa@test-proj.iam.gserviceaccount.com does not exist.",
+            code: 1,
+          };
+        }
+        return { stdout: "Updated IAM policy", stderr: "", code: 0 };
+      });
+
+      await bindServiceAccountRole(
+        "test-proj",
+        "sa@test-proj.iam.gserviceaccount.com",
+        "roles/retail.admin",
+        mockExec,
+        {
+          maxAttempts: 5,
+          delayMs: 2000,
+          backoffFactor: 1.5,
+          sleepFn,
+          onRetry,
+        }
+      );
+
+      expect(callCount).toBe(3);
+      expect(sleepFn).toHaveBeenCalledTimes(2);
+      expect(delays).toEqual([2000, 3000]);
+      expect(onRetry).toHaveBeenCalledTimes(2);
+      expect(onRetry).toHaveBeenNthCalledWith(
+        1,
+        1,
+        2000,
+        expect.stringContaining("does not exist")
+      );
+      expect(onRetry).toHaveBeenNthCalledWith(
+        2,
+        2,
+        3000,
+        expect.stringContaining("does not exist")
+      );
+    });
+
+    it("retries when exec rejects with a propagation error", async () => {
+      let callCount = 0;
+      const sleepFn = vi.fn().mockResolvedValue(undefined);
+
+      const mockExec: ExecFn = vi.fn().mockImplementation(async () => {
+        callCount++;
+        if (callCount === 1) {
+          throw new Error(
+            "INVALID_ARGUMENT: Service account sa@test-proj.iam.gserviceaccount.com does not exist."
+          );
+        }
+        return { stdout: "Updated", stderr: "", code: 0 };
+      });
+
+      await bindServiceAccountRole(
+        "test-proj",
+        "sa@test-proj.iam.gserviceaccount.com",
+        "roles/retail.admin",
+        mockExec,
+        {
+          sleepFn,
+          delayMs: 100,
+        }
+      );
+
+      expect(callCount).toBe(2);
+    });
+
+    it("fails immediately without retrying on non-propagation error", async () => {
+      const sleepFn = vi.fn().mockResolvedValue(undefined);
+      const mockExec: ExecFn = vi.fn().mockResolvedValue({
+        stdout: "",
+        stderr:
+          "ERROR: (gcloud.projects.add-iam-policy-binding) PERMISSION_DENIED: The caller does not have permission",
+        code: 1,
+      });
+
+      await expect(
+        bindServiceAccountRole(
+          "test-proj",
+          "sa@test-proj.iam.gserviceaccount.com",
+          "roles/retail.admin",
+          mockExec,
+          {
+            maxAttempts: 6,
+            sleepFn,
+          }
+        )
+      ).rejects.toThrow(
+        "Failed to bind role 'roles/retail.admin' to 'sa@test-proj.iam.gserviceaccount.com': ERROR: (gcloud.projects.add-iam-policy-binding) PERMISSION_DENIED"
+      );
+
+      expect(mockExec).toHaveBeenCalledTimes(1);
+      expect(sleepFn).not.toHaveBeenCalled();
+    });
+
+    it("throws after exhausting maxAttempts on persistent propagation delay", async () => {
+      const sleepFn = vi.fn().mockResolvedValue(undefined);
+      const mockExec: ExecFn = vi.fn().mockResolvedValue({
+        stdout: "",
+        stderr:
+          "INVALID_ARGUMENT: Service account sa@test-proj.iam.gserviceaccount.com does not exist.",
+        code: 1,
+      });
+
+      await expect(
+        bindServiceAccountRole(
+          "test-proj",
+          "sa@test-proj.iam.gserviceaccount.com",
+          "roles/retail.admin",
+          mockExec,
+          {
+            maxAttempts: 4,
+            delayMs: 10,
+            sleepFn,
+          }
+        )
+      ).rejects.toThrow(
+        "Failed to bind role 'roles/retail.admin' to 'sa@test-proj.iam.gserviceaccount.com'"
+      );
+
+      expect(mockExec).toHaveBeenCalledTimes(4);
+      expect(sleepFn).toHaveBeenCalledTimes(3);
+    });
+  });
+
+  describe("createServiceAccountKey", () => {
+    it("succeeds on first attempt, passes --quiet and sets chmod 0600", async () => {
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "setup-sa-key-test-"));
+      const keyPath = path.join(tmpDir, "keys", "gcp-key.json");
+
+      try {
+        const mockExec: ExecFn = vi.fn().mockImplementation(async (cmd, args) => {
+          fs.writeFileSync(keyPath, "{}", "utf-8");
+          return { stdout: "created key", stderr: "", code: 0 };
+        });
+
+        await createServiceAccountKey(
+          "test-proj",
+          "sa@test-proj.iam.gserviceaccount.com",
+          keyPath,
+          mockExec
+        );
+
+        expect(mockExec).toHaveBeenCalledTimes(1);
+        expect(mockExec).toHaveBeenCalledWith("gcloud", [
+          "iam",
+          "service-accounts",
+          "keys",
+          "create",
+          keyPath,
+          "--iam-account=sa@test-proj.iam.gserviceaccount.com",
+          "--project=test-proj",
+          "--quiet",
+        ]);
+        expect(fs.existsSync(keyPath)).toBe(true);
+      } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      }
+    });
+
+    it("retries on NOT_FOUND / replication delay and succeeds on retry", async () => {
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "setup-sa-key-test-"));
+      const keyPath = path.join(tmpDir, "keys", "gcp-key.json");
+      let callCount = 0;
+      const delays: number[] = [];
+      const sleepFn = vi.fn(async (ms: number) => {
+        delays.push(ms);
+      });
+      const onRetry = vi.fn();
+
+      try {
+        const mockExec: ExecFn = vi.fn().mockImplementation(async (cmd, args) => {
+          callCount++;
+          if (callCount < 3) {
+            return {
+              stdout: "",
+              stderr:
+                "ERROR: (gcloud.iam.service-accounts.keys.create) NOT_FOUND: Service account sa@test-proj.iam.gserviceaccount.com not found",
+              code: 1,
+            };
+          }
+          fs.writeFileSync(keyPath, "{}", "utf-8");
+          return { stdout: "created key", stderr: "", code: 0 };
+        });
+
+        await createServiceAccountKey(
+          "test-proj",
+          "sa@test-proj.iam.gserviceaccount.com",
+          keyPath,
+          mockExec,
+          {
+            maxAttempts: 5,
+            delayMs: 1500,
+            backoffFactor: 2,
+            sleepFn,
+            onRetry,
+          }
+        );
+
+        expect(callCount).toBe(3);
+        expect(sleepFn).toHaveBeenCalledTimes(2);
+        expect(delays).toEqual([1500, 3000]);
+        expect(onRetry).toHaveBeenCalledTimes(2);
+        expect(fs.existsSync(keyPath)).toBe(true);
+      } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      }
+    });
+
+    it("fails immediately without retrying on non-propagation error", async () => {
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "setup-sa-key-test-"));
+      const keyPath = path.join(tmpDir, "keys", "gcp-key.json");
+      const sleepFn = vi.fn().mockResolvedValue(undefined);
+
+      try {
+        const mockExec: ExecFn = vi.fn().mockResolvedValue({
+          stdout: "",
+          stderr:
+            "ERROR: (gcloud.iam.service-accounts.keys.create) PERMISSION_DENIED: The caller does not have permission",
+          code: 1,
+        });
+
+        await expect(
+          createServiceAccountKey(
+            "test-proj",
+            "sa@test-proj.iam.gserviceaccount.com",
+            keyPath,
+            mockExec,
+            { maxAttempts: 5, sleepFn }
+          )
+        ).rejects.toThrow(
+          "Failed to create service account key for 'sa@test-proj.iam.gserviceaccount.com'"
+        );
+
+        expect(mockExec).toHaveBeenCalledTimes(1);
+        expect(sleepFn).not.toHaveBeenCalled();
+      } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      }
+    });
+
+    it("throws after exhausting maxAttempts on persistent propagation error", async () => {
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "setup-sa-key-test-"));
+      const keyPath = path.join(tmpDir, "keys", "gcp-key.json");
+      const sleepFn = vi.fn().mockResolvedValue(undefined);
+
+      try {
+        const mockExec: ExecFn = vi.fn().mockResolvedValue({
+          stdout: "",
+          stderr:
+            "ERROR: (gcloud.iam.service-accounts.keys.create) NOT_FOUND: Service account does not exist",
+          code: 1,
+        });
+
+        await expect(
+          createServiceAccountKey(
+            "test-proj",
+            "sa@test-proj.iam.gserviceaccount.com",
+            keyPath,
+            mockExec,
+            { maxAttempts: 3, delayMs: 10, sleepFn }
+          )
+        ).rejects.toThrow(
+          "Failed to create service account key for 'sa@test-proj.iam.gserviceaccount.com'"
+        );
+
+        expect(mockExec).toHaveBeenCalledTimes(3);
+        expect(sleepFn).toHaveBeenCalledTimes(2);
+      } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      }
+    });
+  });
+
+  describe("runSetupWizard - propagation delay recovery", () => {
+    let tmpDir: string;
+    let envFile: string;
+    let keyPath: string;
+
+    const createMockIO = (): SetupIO & {
+      logs: string[];
+      errors: string[];
+      warns: string[];
+      successes: string[];
+    } => {
+      const logs: string[] = [];
+      const errors: string[] = [];
+      const warns: string[] = [];
+      const successes: string[] = [];
+      return {
+        prompt: vi.fn().mockResolvedValue(""),
+        confirm: vi.fn().mockResolvedValue(true),
+        log: (msg: string) => logs.push(msg),
+        error: (msg: string) => errors.push(msg),
+        warn: (msg: string) => warns.push(msg),
+        success: (msg: string) => successes.push(msg),
+        logs,
+        errors,
+        warns,
+        successes,
+      };
+    };
+
+    beforeEach(() => {
+      tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "setup-wizard-prop-test-"));
+      envFile = path.join(tmpDir, ".env");
+      keyPath = path.join(tmpDir, "gcp-key.json");
+    });
+
+    afterEach(() => {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    });
+
+    it("recovers from propagation delays during role binding and key creation", async () => {
+      const io = createMockIO();
+      let bindAttempts = 0;
+      let keyAttempts = 0;
+
+      const mockExec: ExecFn = vi.fn().mockImplementation(async (cmd, args) => {
+        if (args[0] === "--version") return { stdout: "Google Cloud SDK 480.0.0", stderr: "", code: 0 };
+        if (args[0] === "auth" && args[1] === "list") return { stdout: "dev@example.com", stderr: "", code: 0 };
+        if (args[0] === "projects" && args[1] === "describe") {
+          return {
+            stdout: JSON.stringify({ projectId: "prop-proj", name: "Prop Project" }),
+            stderr: "",
+            code: 0,
+          };
+        }
+        if (args[0] === "config" && args[1] === "set") return { stdout: "", stderr: "", code: 0 };
+        if (args[0] === "billing" && args[1] === "projects" && args[2] === "describe") {
+          return { stdout: JSON.stringify({ billingEnabled: true }), stderr: "", code: 0 };
+        }
+        if (args[0] === "services" && args[1] === "enable") return { stdout: "", stderr: "", code: 0 };
+        if (args[0] === "iam" && args[1] === "service-accounts" && args[2] === "describe") {
+          return { stdout: "", stderr: "NOT_FOUND", code: 1 };
+        }
+        if (args[0] === "iam" && args[1] === "service-accounts" && args[2] === "create") {
+          return { stdout: "", stderr: "", code: 0 };
+        }
+        if (args[0] === "projects" && args[1] === "add-iam-policy-binding") {
+          bindAttempts++;
+          if (bindAttempts === 1) {
+            return {
+              stdout: "",
+              stderr:
+                "INVALID_ARGUMENT: Service account medusa-retail-search@prop-proj.iam.gserviceaccount.com does not exist.",
+              code: 1,
+            };
+          }
+          return { stdout: "Updated IAM policy", stderr: "", code: 0 };
+        }
+        if (
+          args[0] === "iam" &&
+          args[1] === "service-accounts" &&
+          args[2] === "keys" &&
+          args[3] === "create"
+        ) {
+          keyAttempts++;
+          if (keyAttempts === 1) {
+            return {
+              stdout: "",
+              stderr:
+                "ERROR: (gcloud.iam.service-accounts.keys.create) NOT_FOUND: Service account not found",
+              code: 1,
+            };
+          }
+          fs.writeFileSync(keyPath, "{}", "utf-8");
+          return { stdout: "created key", stderr: "", code: 0 };
+        }
+        return { stdout: "", stderr: "", code: 0 };
+      });
+
+      vi.useFakeTimers();
+      try {
+        const wizardPromise = runSetupWizard(
+          {
+            projectId: "prop-proj",
+            keyPath,
+            envFile,
+            yes: true,
+            skipCatalogVerify: true,
+          },
+          io,
+          mockExec
+        );
+
+        // Advance timers for the retries (2s + 2s = 4s)
+        await vi.advanceTimersByTimeAsync(10000);
+        await wizardPromise;
+      } finally {
+        vi.useRealTimers();
+      }
+
+      expect(bindAttempts).toBe(2);
+      expect(keyAttempts).toBe(2);
+      expect(
+        io.warns.some((w) =>
+          w.includes("Service account propagation delay detected. Retrying role binding")
+        )
+      ).toBe(true);
+      expect(
+        io.warns.some((w) =>
+          w.includes("Service account propagation delay detected. Retrying key creation")
+        )
+      ).toBe(true);
+      expect(io.successes.some((s) => s.includes("Granted roles/retail.admin"))).toBe(true);
+      expect(io.successes.some((s) => s.includes("Service account key exported"))).toBe(true);
+      expect(fs.existsSync(keyPath)).toBe(true);
+      expect(fs.existsSync(envFile)).toBe(true);
+    });
   });
 });
 
