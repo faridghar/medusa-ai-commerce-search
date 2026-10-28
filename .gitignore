@@ -37,3 +37,7 @@ Thumbs.db
 coverage/
 .nyc_output/
 .medusa/
+
+# Google Cloud Service Account Keys
+gcp-retail-key.json
+*-key.json

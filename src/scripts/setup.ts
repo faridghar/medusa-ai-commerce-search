@@ -1,0 +1,965 @@
+import { spawn } from "node:child_process";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import * as readline from "node:readline/promises";
+import { CatalogServiceClient } from "@google-cloud/retail";
+
+export interface SetupOptions {
+  projectId?: string;
+  billingAccount?: string;
+  keyPath?: string;
+  envFile?: string;
+  serviceAccount?: string;
+  location?: string;
+  catalogId?: string;
+  branchId?: string;
+  yes?: boolean;
+  dryRun?: boolean;
+  skipCatalogVerify?: boolean;
+  help?: boolean;
+}
+
+export interface SetupIO {
+  prompt: (question: string) => Promise<string>;
+  confirm: (question: string, defaultValue?: boolean) => Promise<boolean>;
+  log: (message: string) => void;
+  error: (message: string) => void;
+  warn: (message: string) => void;
+  success: (message: string) => void;
+}
+
+export type ExecFn = (
+  cmd: string,
+  args: string[],
+  options?: { input?: string }
+) => Promise<{ stdout: string; stderr: string; code: number }>;
+
+export const defaultExecFn: ExecFn = (cmd, args, options) => {
+  return new Promise((resolve) => {
+    const cp = spawn(cmd, args, { stdio: ["pipe", "pipe", "pipe"] });
+    let stdout = "";
+    let stderr = "";
+    if (options?.input) {
+      cp.stdin.write(options.input);
+      cp.stdin.end();
+    }
+    cp.stdout.on("data", (data) => (stdout += data.toString()));
+    cp.stderr.on("data", (data) => (stderr += data.toString()));
+    cp.on("error", (err) => {
+      resolve({ stdout, stderr: err.message, code: 1 });
+    });
+    cp.on("close", (code) => {
+      resolve({ stdout, stderr, code: code ?? 0 });
+    });
+  });
+};
+
+export function createDefaultIO(isInteractive: boolean = Boolean(process.stdin.isTTY)): SetupIO {
+  return {
+    prompt: async (question: string): Promise<string> => {
+      if (!isInteractive) {
+        throw new Error(`Cannot prompt for "${question}" in non-interactive mode. Please provide command-line flags.`);
+      }
+      const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+      try {
+        const answer = await rl.question(question);
+        return answer.trim();
+      } finally {
+        rl.close();
+      }
+    },
+    confirm: async (question: string, defaultValue = true): Promise<boolean> => {
+      if (!isInteractive) {
+        return defaultValue;
+      }
+      const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+      try {
+        const hint = defaultValue ? "(Y/n)" : "(y/N)";
+        const answer = (await rl.question(`${question} ${hint}: `)).trim().toLowerCase();
+        if (!answer) return defaultValue;
+        return answer === "y" || answer === "yes";
+      } finally {
+        rl.close();
+      }
+    },
+    log: (msg: string) => console.log(msg),
+    error: (msg: string) => console.error(msg),
+    warn: (msg: string) => console.warn(msg),
+    success: (msg: string) => console.log(msg),
+  };
+}
+
+export function parseCliArgs(argv: string[]): { command?: string; options: SetupOptions } {
+  const options: SetupOptions = {
+    keyPath: "./gcp-retail-key.json",
+    envFile: "./.env",
+    serviceAccount: "medusa-retail-search",
+    location: "global",
+    catalogId: "default_catalog",
+    branchId: "0",
+    yes: false,
+    dryRun: false,
+    skipCatalogVerify: false,
+    help: false,
+  };
+
+  let command: string | undefined;
+
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+
+    if (!arg.startsWith("-") && !command) {
+      command = arg;
+      continue;
+    }
+
+    if (arg === "-h" || arg === "--help") {
+      options.help = true;
+    } else if (arg === "-y" || arg === "--yes") {
+      options.yes = true;
+    } else if (arg === "--dry-run") {
+      options.dryRun = true;
+    } else if (arg === "--skip-catalog-verify") {
+      options.skipCatalogVerify = true;
+    } else if (arg === "-p" || arg === "--project-id") {
+      options.projectId = argv[++i];
+    } else if (arg.startsWith("--project-id=")) {
+      options.projectId = arg.split("=")[1];
+    } else if (arg === "-b" || arg === "--billing-account") {
+      options.billingAccount = argv[++i];
+    } else if (arg.startsWith("--billing-account=")) {
+      options.billingAccount = arg.split("=")[1];
+    } else if (arg === "-k" || arg === "--key-path") {
+      options.keyPath = argv[++i];
+    } else if (arg.startsWith("--key-path=")) {
+      options.keyPath = arg.split("=")[1];
+    } else if (arg === "--env-file") {
+      options.envFile = argv[++i];
+    } else if (arg.startsWith("--env-file=")) {
+      options.envFile = arg.split("=")[1];
+    } else if (arg === "-s" || arg === "--service-account") {
+      options.serviceAccount = argv[++i];
+    } else if (arg.startsWith("--service-account=")) {
+      options.serviceAccount = arg.split("=")[1];
+    } else if (arg === "-l" || arg === "--location") {
+      options.location = argv[++i];
+    } else if (arg.startsWith("--location=")) {
+      options.location = arg.split("=")[1];
+    } else if (arg === "--catalog-id") {
+      options.catalogId = argv[++i];
+    } else if (arg.startsWith("--catalog-id=")) {
+      options.catalogId = arg.split("=")[1];
+    } else if (arg === "--branch-id") {
+      options.branchId = argv[++i];
+    } else if (arg.startsWith("--branch-id=")) {
+      options.branchId = arg.split("=")[1];
+    }
+  }
+
+  return { command, options };
+}
+
+export function getHelpText(): string {
+  return `
+Google Cloud Retail API Setup Wizard for Medusa AI Commerce Search
+
+Usage:
+  npx medusa-ai-commerce-search setup [options]
+
+Commands:
+  setup                    Run the automated GCP provisioning wizard
+
+Options:
+  -p, --project-id <id>        Google Cloud Project ID (creates if doesn't exist)
+  -b, --billing-account <id>   Google Cloud Billing Account ID to link
+  -k, --key-path <path>        Service account key export path (default: ./gcp-retail-key.json)
+      --env-file <path>        Path to target .env file (default: ./.env)
+  -s, --service-account <name> Dedicated service account name (default: medusa-retail-search)
+  -l, --location <location>    Retail API location (default: global)
+      --catalog-id <id>        Retail catalog ID (default: default_catalog)
+      --branch-id <id>         Retail branch ID (default: 0)
+  -y, --yes                    Non-interactive mode: accept defaults and proceed automatically
+      --dry-run                Simulate actions without executing GCP mutation commands
+      --skip-catalog-verify    Skip Retail API catalog branch verification
+  -h, --help                   Display this help message
+
+Google Cloud Shell (Zero-Install):
+  Click "Open in Cloud Shell" in README.md or visit:
+  https://shell.cloud.google.com/
+`;
+}
+
+export async function checkGcloudInstalled(exec: ExecFn = defaultExecFn): Promise<boolean> {
+  try {
+    const { code } = await exec("gcloud", ["--version"]);
+    return code === 0;
+  } catch {
+    return false;
+  }
+}
+
+export async function getGcloudAuthAccount(exec: ExecFn = defaultExecFn): Promise<string | null> {
+  try {
+    const { stdout, code } = await exec("gcloud", [
+      "auth",
+      "list",
+      "--filter=status:ACTIVE",
+      "--format=value(account)",
+    ]);
+    if (code === 0 && stdout.trim()) {
+      const accounts = stdout.trim().split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+      return accounts[0] || null;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export async function listProjects(
+  exec: ExecFn = defaultExecFn
+): Promise<Array<{ projectId: string; name: string }>> {
+  try {
+    const { stdout, code } = await exec("gcloud", [
+      "projects",
+      "list",
+      "--filter=lifecycleState:ACTIVE",
+      "--format=json(projectId,name)",
+    ]);
+    if (code === 0 && stdout.trim()) {
+      const parsed = JSON.parse(stdout.trim());
+      if (Array.isArray(parsed)) {
+        return parsed.map((p) => ({
+          projectId: p.projectId || p.id,
+          name: p.name || p.projectId || p.id,
+        }));
+      }
+    }
+    return [];
+  } catch {
+    return [];
+  }
+}
+
+export async function describeProject(
+  projectId: string,
+  exec: ExecFn = defaultExecFn
+): Promise<{ projectId: string; name: string } | null> {
+  try {
+    const { stdout, code } = await exec("gcloud", [
+      "projects",
+      "describe",
+      projectId,
+      "--format=json(projectId,name)",
+    ]);
+    if (code === 0 && stdout.trim()) {
+      const parsed = JSON.parse(stdout.trim());
+      return {
+        projectId: parsed.projectId || projectId,
+        name: parsed.name || projectId,
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export async function createProject(
+  projectId: string,
+  name?: string,
+  exec: ExecFn = defaultExecFn
+): Promise<void> {
+  const args = ["projects", "create", projectId];
+  if (name) {
+    args.push(`--name=${name}`);
+  }
+  const { stderr, code } = await exec("gcloud", args);
+  if (code !== 0) {
+    throw new Error(`Failed to create Google Cloud project '${projectId}': ${stderr}`);
+  }
+}
+
+export async function setGcloudProject(
+  projectId: string,
+  exec: ExecFn = defaultExecFn
+): Promise<void> {
+  await exec("gcloud", ["config", "set", "project", projectId]);
+}
+
+export async function checkBilling(
+  projectId: string,
+  exec: ExecFn = defaultExecFn
+): Promise<{ enabled: boolean; account?: string }> {
+  try {
+    const { stdout, code } = await exec("gcloud", [
+      "billing",
+      "projects",
+      "describe",
+      projectId,
+      "--format=json(billingAccountName,billingEnabled)",
+    ]);
+    if (code === 0 && stdout.trim()) {
+      const parsed = JSON.parse(stdout.trim());
+      return {
+        enabled: Boolean(parsed.billingEnabled),
+        account: parsed.billingAccountName
+          ? parsed.billingAccountName.replace(/^billingAccounts\//, "")
+          : undefined,
+      };
+    }
+  } catch {
+    // fallback
+  }
+  return { enabled: false };
+}
+
+export async function listBillingAccounts(
+  exec: ExecFn = defaultExecFn
+): Promise<Array<{ id: string; displayName: string }>> {
+  try {
+    const { stdout, code } = await exec("gcloud", [
+      "billing",
+      "accounts",
+      "list",
+      "--filter=open=true",
+      "--format=json(name,displayName,open)",
+    ]);
+    if (code === 0 && stdout.trim()) {
+      const parsed = JSON.parse(stdout.trim());
+      if (Array.isArray(parsed)) {
+        return parsed.map((a) => {
+          const rawName = a.name || "";
+          const id = rawName.replace(/^billingAccounts\//, "");
+          return {
+            id,
+            displayName: a.displayName || id,
+          };
+        });
+      }
+    }
+    return [];
+  } catch {
+    return [];
+  }
+}
+
+export async function linkBilling(
+  projectId: string,
+  billingAccount: string,
+  exec: ExecFn = defaultExecFn
+): Promise<void> {
+  const cleanId = billingAccount.replace(/^billingAccounts\//, "");
+  const { stderr, code } = await exec("gcloud", [
+    "billing",
+    "projects",
+    "link",
+    projectId,
+    `--billing-account=${cleanId}`,
+  ]);
+  if (code !== 0) {
+    throw new Error(`Failed to link billing account '${cleanId}' to project '${projectId}': ${stderr}`);
+  }
+}
+
+export async function enableServices(
+  projectId: string,
+  services: string[] = ["retail.googleapis.com", "serviceusage.googleapis.com"],
+  exec: ExecFn = defaultExecFn
+): Promise<void> {
+  const { stderr, code } = await exec("gcloud", [
+    "services",
+    "enable",
+    ...services,
+    `--project=${projectId}`,
+  ]);
+  if (code !== 0) {
+    throw new Error(`Failed to enable APIs (${services.join(", ")}) on project '${projectId}': ${stderr}`);
+  }
+}
+
+export async function checkServiceAccountExists(
+  projectId: string,
+  email: string,
+  exec: ExecFn = defaultExecFn
+): Promise<boolean> {
+  try {
+    const { code } = await exec("gcloud", [
+      "iam",
+      "service-accounts",
+      "describe",
+      email,
+      `--project=${projectId}`,
+      "--format=json(email)",
+    ]);
+    return code === 0;
+  } catch {
+    return false;
+  }
+}
+
+export async function createServiceAccount(
+  projectId: string,
+  name: string = "medusa-retail-search",
+  displayName: string = "Medusa AI Commerce Search",
+  exec: ExecFn = defaultExecFn
+): Promise<{ email: string }> {
+  const { stderr, code } = await exec("gcloud", [
+    "iam",
+    "service-accounts",
+    "create",
+    name,
+    `--display-name=${displayName}`,
+    `--project=${projectId}`,
+  ]);
+  if (code !== 0) {
+    throw new Error(`Failed to create service account '${name}' on project '${projectId}': ${stderr}`);
+  }
+  return { email: `${name}@${projectId}.iam.gserviceaccount.com` };
+}
+
+export async function bindServiceAccountRole(
+  projectId: string,
+  email: string,
+  role: string = "roles/retail.admin",
+  exec: ExecFn = defaultExecFn
+): Promise<void> {
+  const { stderr, code } = await exec("gcloud", [
+    "projects",
+    "add-iam-policy-binding",
+    projectId,
+    `--member=serviceAccount:${email}`,
+    `--role=${role}`,
+  ]);
+  if (code !== 0) {
+    throw new Error(`Failed to bind role '${role}' to '${email}': ${stderr}`);
+  }
+}
+
+export async function createServiceAccountKey(
+  projectId: string,
+  email: string,
+  keyPath: string,
+  exec: ExecFn = defaultExecFn
+): Promise<void> {
+  const resolvedPath = path.resolve(process.cwd(), keyPath);
+  const dir = path.dirname(resolvedPath);
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+
+  const { stderr, code } = await exec("gcloud", [
+    "iam",
+    "service-accounts",
+    "keys",
+    "create",
+    resolvedPath,
+    `--iam-account=${email}`,
+    `--project=${projectId}`,
+  ]);
+  if (code !== 0) {
+    throw new Error(`Failed to create service account key for '${email}': ${stderr}`);
+  }
+
+  try {
+    fs.chmodSync(resolvedPath, 0o600);
+  } catch {
+    // ignore on windows
+  }
+}
+
+export function updateEnvContent(
+  existingContent: string,
+  updates: Record<string, string>
+): { newContent: string; updatedKeys: string[] } {
+  const lines = existingContent ? existingContent.split(/\r?\n/) : [];
+  const updatedKeys: string[] = [];
+  const keysToUpdate = { ...updates };
+
+  const newLines = lines.map((line) => {
+    const match = line.match(/^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/);
+    if (match) {
+      const key = match[1];
+      if (key in keysToUpdate) {
+        updatedKeys.push(key);
+        const val = keysToUpdate[key];
+        delete keysToUpdate[key];
+        return `${key}=${val}`;
+      }
+    }
+    return line;
+  });
+
+  const remainingKeys = Object.keys(keysToUpdate);
+  if (remainingKeys.length > 0) {
+    if (newLines.length > 0 && newLines[newLines.length - 1].trim() !== "") {
+      newLines.push("");
+    }
+    newLines.push("# Medusa AI Commerce Search - Google Cloud Retail");
+    for (const key of remainingKeys) {
+      newLines.push(`${key}=${keysToUpdate[key]}`);
+      updatedKeys.push(key);
+    }
+  }
+
+  let finalContent = newLines.join("\n");
+  if (!finalContent.endsWith("\n")) {
+    finalContent += "\n";
+  }
+
+  return { newContent: finalContent, updatedKeys };
+}
+
+export async function updateEnvFile(
+  envPath: string,
+  updates: Record<string, string>
+): Promise<{ created: boolean; updatedKeys: string[] }> {
+  const resolved = path.resolve(process.cwd(), envPath);
+  let existing = "";
+  let created = false;
+
+  if (fs.existsSync(resolved)) {
+    existing = fs.readFileSync(resolved, "utf-8");
+  } else {
+    created = true;
+    const dir = path.dirname(resolved);
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+  }
+
+  const { newContent, updatedKeys } = updateEnvContent(existing, updates);
+  fs.writeFileSync(resolved, newContent, "utf-8");
+  return { created, updatedKeys };
+}
+
+export async function updateGitignore(
+  gitignorePath: string,
+  entries: string[]
+): Promise<boolean> {
+  const resolved = path.resolve(process.cwd(), gitignorePath);
+  let content = "";
+  if (fs.existsSync(resolved)) {
+    content = fs.readFileSync(resolved, "utf-8");
+  }
+
+  const missingEntries = entries.filter((e) => !content.includes(e));
+  if (missingEntries.length === 0) {
+    return false;
+  }
+
+  const appendContent = (content && !content.endsWith("\n") ? "\n" : "") +
+    "\n# Google Cloud Service Account Keys\n" +
+    missingEntries.join("\n") +
+    "\n";
+
+  fs.appendFileSync(resolved, appendContent, "utf-8");
+  return true;
+}
+
+export async function verifyCatalogBranch(
+  options: {
+    projectId: string;
+    location?: string;
+    catalogId?: string;
+    branchId?: string;
+    keyFilename?: string;
+  },
+  clientOverride?: any
+): Promise<{ catalog: string; branch: string; status: "verified" | "initialized" }> {
+  const location = options.location || "global";
+  const catalogId = options.catalogId || "default_catalog";
+  const branchId = options.branchId || "0";
+  const catalogPath = `projects/${options.projectId}/locations/${location}/catalogs/${catalogId}`;
+  const branchPath = `${catalogPath}/branches/${branchId}`;
+
+  const resolvedKey = options.keyFilename ? path.resolve(process.cwd(), options.keyFilename) : undefined;
+
+  const client =
+    clientOverride ||
+    new CatalogServiceClient({
+      projectId: options.projectId,
+      keyFilename: resolvedKey,
+      apiEndpoint: location !== "global" ? `${location}-retail.googleapis.com` : undefined,
+    });
+
+  try {
+    let currentBranch: string | null = null;
+    try {
+      const [res] = await client.getDefaultBranch({ catalog: catalogPath });
+      currentBranch = res?.branch || null;
+    } catch {
+      // Catalog or default branch not yet initialized
+    }
+
+    if (currentBranch && currentBranch.endsWith(`/branches/${branchId}`)) {
+      return {
+        catalog: catalogPath,
+        branch: currentBranch,
+        status: "verified",
+      };
+    }
+
+    await client.setDefaultBranch({
+      catalog: catalogPath,
+      branchId: branchPath,
+      note: "Initialized by medusa-ai-commerce-search setup wizard",
+    });
+
+    return {
+      catalog: catalogPath,
+      branch: branchPath,
+      status: "initialized",
+    };
+  } finally {
+    if (client && typeof client.close === "function") {
+      try {
+        await client.close();
+      } catch {
+        // ignore close error
+      }
+    }
+  }
+}
+
+export async function runSetupWizard(
+  options: SetupOptions,
+  io: SetupIO = createDefaultIO(),
+  exec: ExecFn = defaultExecFn,
+  catalogClientOverride?: any
+): Promise<void> {
+  io.log(`\n==============================================================`);
+  io.log(` Medusa AI Commerce Search - Google Cloud Setup Wizard`);
+  io.log(`==============================================================\n`);
+
+  if (options.dryRun) {
+    io.warn(`[DRY-RUN MODE]: Simulating actions without modifying cloud resources.\n`);
+  }
+
+  // 1. Check gcloud CLI
+  io.log(`Checking Google Cloud SDK (gcloud CLI)...`);
+  const isInstalled = await checkGcloudInstalled(exec);
+  if (!isInstalled) {
+    const errorMsg =
+      `\n❌ Google Cloud SDK ('gcloud' CLI) is not installed or not in your PATH.\n\n` +
+      `The automated setup wizard requires gcloud to configure Google Cloud Retail API resources.\n\n` +
+      `To resolve this, please either:\n` +
+      `  1. Install the Google Cloud SDK:\n` +
+      `     https://cloud.google.com/sdk/docs/install\n\n` +
+      `  2. Or run this setup in Google Cloud Shell (zero-install browser terminal with gcloud pre-configured):\n` +
+      `     https://shell.cloud.google.com/\n`;
+    io.error(errorMsg);
+    throw new Error("gcloud CLI not installed");
+  }
+  io.success(`✔ Google Cloud SDK is installed.`);
+
+  // 2. Authenticated user detection
+  io.log(`Checking Google Cloud authentication...`);
+  let activeAccount = await getGcloudAuthAccount(exec);
+
+  if (!activeAccount) {
+    if (options.yes) {
+      throw new Error(
+        "No active Google Cloud account detected. Please run 'gcloud auth login' before running with --yes."
+      );
+    }
+    const doLogin = await io.confirm(
+      "No active Google Cloud account detected. Would you like to log in now with 'gcloud auth login'?"
+    );
+    if (doLogin) {
+      io.log(`Opening Google Cloud authentication in your browser...`);
+      await exec("gcloud", ["auth", "login"]);
+      activeAccount = await getGcloudAuthAccount(exec);
+    }
+    if (!activeAccount) {
+      throw new Error("Google Cloud authentication required. Please run 'gcloud auth login' and try again.");
+    }
+  }
+  io.success(`✔ Authenticated with Google Cloud as: ${activeAccount}`);
+
+  // 3. Project Selection / Creation
+  let projectId = options.projectId?.trim();
+  if (projectId) {
+    io.log(`Checking project '${projectId}'...`);
+    const existing = await describeProject(projectId, exec);
+    if (!existing) {
+      if (options.yes) {
+        io.log(`Project '${projectId}' does not exist. Creating new project...`);
+        if (!options.dryRun) {
+          await createProject(projectId, undefined, exec);
+        }
+        io.success(`✔ Created Google Cloud project: ${projectId}`);
+      } else {
+        const createIt = await io.confirm(`Project '${projectId}' does not exist. Would you like to create it?`);
+        if (!createIt) {
+          throw new Error(`Project '${projectId}' does not exist.`);
+        }
+        io.log(`Creating project '${projectId}'...`);
+        if (!options.dryRun) {
+          await createProject(projectId, undefined, exec);
+        }
+        io.success(`✔ Created Google Cloud project: ${projectId}`);
+      }
+    } else {
+      io.success(`✔ Using Google Cloud project: ${projectId} (${existing.name})`);
+    }
+  } else {
+    if (options.yes) {
+      throw new Error(
+        "Missing required flag --project-id in non-interactive mode. Usage: npx medusa-ai-commerce-search setup --project-id <id> --yes"
+      );
+    }
+
+    io.log(`Fetching available Google Cloud projects...`);
+    const projects = await listProjects(exec);
+    if (projects.length > 0) {
+      io.log(`\nAvailable Projects:`);
+      projects.slice(0, 15).forEach((p, idx) => {
+        io.log(`  [${idx + 1}] ${p.projectId} (${p.name})`);
+      });
+      io.log(`  [C] Create a new project\n`);
+
+      const selection = await io.prompt("Select a project number or 'C' to create new: ");
+      if (selection.toLowerCase() === "c") {
+        const newId = await io.prompt("Enter new Project ID (e.g. medusa-retail-store): ");
+        if (!/^[a-z][a-z0-9-]{4,28}[a-z0-9]$/.test(newId)) {
+          throw new Error(
+            "Project ID must be 6-30 characters, start with a lowercase letter, and contain only lowercase letters, digits, and hyphens."
+          );
+        }
+        io.log(`Creating project '${newId}'...`);
+        if (!options.dryRun) {
+          await createProject(newId, undefined, exec);
+        }
+        projectId = newId;
+        io.success(`✔ Created Google Cloud project: ${projectId}`);
+      } else {
+        const num = parseInt(selection, 10);
+        if (isNaN(num) || num < 1 || num > projects.length) {
+          throw new Error("Invalid project selection.");
+        }
+        projectId = projects[num - 1].projectId;
+        io.success(`✔ Selected project: ${projectId}`);
+      }
+    } else {
+      const newId = await io.prompt("Enter new Project ID to create: ");
+      if (!/^[a-z][a-z0-9-]{4,28}[a-z0-9]$/.test(newId)) {
+        throw new Error(
+          "Project ID must be 6-30 characters, start with a lowercase letter, and contain only lowercase letters, digits, and hyphens."
+        );
+      }
+      io.log(`Creating project '${newId}'...`);
+      if (!options.dryRun) {
+        await createProject(newId, undefined, exec);
+      }
+      projectId = newId;
+      io.success(`✔ Created Google Cloud project: ${projectId}`);
+    }
+  }
+
+  if (!options.dryRun) {
+    await setGcloudProject(projectId, exec);
+  }
+
+  // 4. Billing Linkage
+  io.log(`Checking billing status for project '${projectId}'...`);
+  const billing = options.dryRun
+    ? { enabled: true, account: "dry-run-account" }
+    : await checkBilling(projectId, exec);
+
+  if (billing.enabled) {
+    io.success(`✔ Billing is enabled for project '${projectId}' (Account: ${billing.account || "active"})`);
+  } else {
+    io.warn(`Billing is not currently enabled for project '${projectId}'.`);
+
+    let targetBillingAccount = options.billingAccount?.trim();
+
+    if (!targetBillingAccount) {
+      const billingAccounts = await listBillingAccounts(exec);
+
+      if (billingAccounts.length === 1 && options.yes) {
+        targetBillingAccount = billingAccounts[0].id;
+        io.log(`Auto-selecting open billing account: ${billingAccounts[0].displayName} (${targetBillingAccount})`);
+      } else if (billingAccounts.length > 0 && !options.yes) {
+        io.log(`\nAvailable Open Billing Accounts:`);
+        billingAccounts.forEach((acc, idx) => {
+          io.log(`  [${idx + 1}] ${acc.displayName} (${acc.id})`);
+        });
+        const selection = await io.prompt(`Select a billing account [1-${billingAccounts.length}]: `);
+        const idx = parseInt(selection, 10);
+        if (!isNaN(idx) && idx >= 1 && idx <= billingAccounts.length) {
+          targetBillingAccount = billingAccounts[idx - 1].id;
+        }
+      }
+    }
+
+    if (targetBillingAccount) {
+      io.log(`Linking billing account '${targetBillingAccount}' to project '${projectId}'...`);
+      if (!options.dryRun) {
+        await linkBilling(projectId, targetBillingAccount, exec);
+      }
+      io.success(`✔ Linked billing account successfully.`);
+    } else {
+      io.warn(
+        `Google Cloud Retail API requires an active billing account linked to project '${projectId}'.\n` +
+        `Please link billing in the Google Cloud Console:\n` +
+        `  https://console.cloud.google.com/billing/linkedaccount?project=${projectId}\n`
+      );
+      if (!options.yes) {
+        await io.prompt("Press Enter after linking billing in the console to continue...");
+      }
+    }
+  }
+
+  // 5. API Enablement
+  io.log(`Enabling Google Cloud Retail API (retail.googleapis.com) and Service Usage API...`);
+  if (!options.dryRun) {
+    await enableServices(projectId, ["retail.googleapis.com", "serviceusage.googleapis.com"], exec);
+  }
+  io.success(`✔ Google Cloud Retail & Service Usage APIs enabled.`);
+
+  // 6. Service Account & IAM
+  const saName = options.serviceAccount || "medusa-retail-search";
+  const saEmail = `${saName}@${projectId}.iam.gserviceaccount.com`;
+  io.log(`Checking dedicated service account '${saEmail}'...`);
+
+  const saExists = options.dryRun ? false : await checkServiceAccountExists(projectId, saEmail, exec);
+  if (!saExists) {
+    io.log(`Creating service account '${saName}'...`);
+    if (!options.dryRun) {
+      await createServiceAccount(projectId, saName, "Medusa AI Commerce Search", exec);
+    }
+    io.success(`✔ Service account created: ${saEmail}`);
+  } else {
+    io.success(`✔ Service account already exists: ${saEmail}`);
+  }
+
+  io.log(`Granting roles/retail.admin to ${saEmail}...`);
+  if (!options.dryRun) {
+    await bindServiceAccountRole(projectId, saEmail, "roles/retail.admin", exec);
+  }
+  io.success(`✔ Granted roles/retail.admin to ${saEmail}.`);
+
+  // 7. Key Generation
+  const keyPath = options.keyPath || "./gcp-retail-key.json";
+  const resolvedKeyPath = path.resolve(process.cwd(), keyPath);
+
+  let generateKey = true;
+  if (fs.existsSync(resolvedKeyPath)) {
+    if (options.yes) {
+      io.log(`Key file already exists at '${keyPath}'. Keeping existing key.`);
+      generateKey = false;
+    } else {
+      generateKey = await io.confirm(
+        `Key file already exists at '${keyPath}'. Overwrite with a newly generated key?`,
+        false
+      );
+    }
+  }
+
+  if (generateKey) {
+    io.log(`Exporting service account key JSON to '${keyPath}'...`);
+    if (!options.dryRun) {
+      await createServiceAccountKey(projectId, saEmail, resolvedKeyPath, exec);
+    }
+    io.success(`✔ Service account key exported to ${keyPath} (mode 0600).`);
+  }
+
+  // Gitignore update
+  try {
+    const targetDir = options.envFile
+      ? path.dirname(path.resolve(process.cwd(), options.envFile))
+      : process.cwd();
+    const gitignorePath = path.join(targetDir, ".gitignore");
+    const gitignoreUpdated = await updateGitignore(gitignorePath, [
+      path.basename(keyPath),
+      "*-key.json",
+    ]);
+    if (gitignoreUpdated) {
+      io.success(`✔ Added key file patterns to .gitignore to protect credentials.`);
+    }
+  } catch {
+    // optional .gitignore step
+  }
+
+  // 8. Environment Configuration
+  const envFilePath = options.envFile || "./.env";
+  io.log(`Configuring environment variables in '${envFilePath}'...`);
+  if (!options.dryRun) {
+    const { created, updatedKeys } = await updateEnvFile(envFilePath, {
+      GCP_RETAIL_PROJECT_ID: projectId,
+      GCP_RETAIL_KEY_PATH: keyPath,
+    });
+    io.success(
+      `✔ ${created ? "Created" : "Updated"} ${envFilePath} with ${updatedKeys.join(", ")}.`
+    );
+  } else {
+    io.success(`✔ [DRY-RUN] Would update ${envFilePath} with GCP_RETAIL_PROJECT_ID and GCP_RETAIL_KEY_PATH.`);
+  }
+
+  // 9. Catalog Verification
+  if (!options.skipCatalogVerify && !options.dryRun) {
+    io.log(`Verifying Google Cloud Retail catalog and default branch...`);
+    try {
+      const result = await verifyCatalogBranch(
+        {
+          projectId,
+          location: options.location,
+          catalogId: options.catalogId,
+          branchId: options.branchId,
+          keyFilename: resolvedKeyPath,
+        },
+        catalogClientOverride
+      );
+      io.success(
+        `✔ Catalog branch (${result.branch}) ${result.status === "verified" ? "verified" : "initialized"}.`
+      );
+    } catch (err: any) {
+      io.warn(
+        `Catalog branch check note: ${err.message || err}. (Retail API may take a few minutes to fully propagate in GCP)`
+      );
+    }
+  }
+
+  // 10. Summary and Next Steps
+  io.log(`\n==============================================================`);
+  io.log(` 🎉 Google Cloud Retail API Setup Complete!`);
+  io.log(`==============================================================\n`);
+  io.log(`Summary of configured resources:`);
+  io.log(`  • Project ID:           ${projectId}`);
+  io.log(`  • Service Account:      ${saEmail}`);
+  io.log(`  • Key JSON Path:        ${keyPath}`);
+  io.log(`  • Environment File:     ${envFilePath}`);
+  io.log(`  • Catalog Branch:       projects/${projectId}/locations/${options.location || "global"}/catalogs/${options.catalogId || "default_catalog"}/branches/${options.branchId || "0"}\n`);
+
+  io.log(`Next Steps:`);
+  io.log(`  1. Configure medusa-config.ts with:`);
+  io.log(`     projectId: process.env.GCP_RETAIL_PROJECT_ID,`);
+  io.log(`     keyFilename: process.env.GCP_RETAIL_KEY_PATH,`);
+  io.log(`  2. Ingest existing products into Google Cloud Retail:`);
+  io.log(`     npx medusa exec ./node_modules/medusa-ai-commerce-search/dist/scripts/import-catalog.js`);
+  io.log(`  3. Start your Medusa application:`);
+  io.log(`     npm run dev\n`);
+}
+
+export async function runSetupCli(argv: string[]): Promise<void> {
+  const { command, options } = parseCliArgs(argv);
+
+  if (options.help || command === "help") {
+    console.log(getHelpText());
+    return;
+  }
+
+  if (command && command !== "setup") {
+    console.error(`Unknown command: '${command}'. Did you mean 'setup'?\n`);
+    console.log(getHelpText());
+    process.exit(1);
+  }
+
+  try {
+    await runSetupWizard(options);
+  } catch (err: any) {
+    console.error(`\n❌ Setup wizard failed: ${err.message || err}\n`);
+    process.exit(1);
+  }
+}

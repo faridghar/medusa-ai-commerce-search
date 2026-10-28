@@ -20,8 +20,12 @@
     "./admin/*": "./.medusa/server/src/admin/*",
     "./package.json": "./package.json"
   },
+  "bin": {
+    "medusa-ai-commerce-search": "./bin/cli.js"
+  },
   "files": [
     "dist",
+    "bin",
     "src/admin",
     ".medusa/server/src/admin"
   ],
@@ -35,6 +39,8 @@
   "keywords": [
     "medusa",
     "medusa-v2",
+    "medusa-plugin",
+    "medusa-plugin-integration",
     "search",
     "google-cloud-retail",
     "vertex-ai-search",
