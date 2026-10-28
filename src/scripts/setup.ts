@@ -280,6 +280,105 @@ export async function createProject(
   }
 }
 
+export function generateUniqueProjectId(base: string = "medusa-retail"): string {
+  let cleanBase = (base || "medusa-retail")
+    .toLowerCase()
+    .replace(/[^a-z0-9-]/g, "-")
+    .replace(/-+/g, "-")
+    .replace(/^-+/, "")
+    .replace(/-+$/, "")
+    .replace(/-\d{6}$/, "");
+
+  if (!cleanBase || !/^[a-z]/.test(cleanBase)) {
+    cleanBase = cleanBase ? `p-${cleanBase}` : "medusa-retail";
+  }
+
+  cleanBase = cleanBase.slice(0, 23).replace(/-+$/, "");
+  if (!cleanBase || !/^[a-z]/.test(cleanBase)) {
+    cleanBase = "medusa-retail";
+  }
+
+  const randomSuffix = Math.floor(100000 + Math.random() * 900000).toString();
+  return `${cleanBase}-${randomSuffix}`;
+}
+
+export async function createProjectWithRetry(
+  initialProjectId: string,
+  options: { name?: string; dryRun?: boolean; yes?: boolean } = {},
+  io: SetupIO = createDefaultIO(),
+  exec: ExecFn = defaultExecFn
+): Promise<string> {
+  let currentId = initialProjectId;
+  const maxRetries = 10;
+  let attempts = 0;
+
+  while (true) {
+    attempts++;
+    io.log(`Creating project '${currentId}'...`);
+    if (!options.dryRun) {
+      try {
+        await createProject(currentId, options.name, exec);
+      } catch (err: any) {
+        const errMsg = err instanceof Error ? err.message : String(err);
+        const isCollision = /already in use|already exists|already_exists/i.test(errMsg);
+        if (!isCollision) {
+          throw err;
+        }
+
+        if (attempts >= maxRetries) {
+          throw new Error(
+            `Failed to create Google Cloud project after ${maxRetries} collision retries: ${errMsg}`
+          );
+        }
+
+        const suggestedId = generateUniqueProjectId(currentId);
+
+        if (options.yes) {
+          io.warn(
+            `Project ID '${currentId}' is already in use. Retrying with suggested unique ID: ${suggestedId}...`
+          );
+          currentId = suggestedId;
+          continue;
+        }
+
+        io.warn(`\n⚠️  Google Cloud Project IDs must be globally unique across all Google Cloud customers.`);
+        io.warn(`The project ID '${currentId}' is already taken.`);
+        io.log(`\nSuggested alternative: ${suggestedId}\n`);
+        io.log(`Options:`);
+        io.log(`  [1] Accept suggested ID: ${suggestedId}`);
+        io.log(`  [2] Input another custom ID\n`);
+
+        while (true) {
+          const choice = (await io.prompt("Choose option [1/2] (default: 1): ")).trim();
+          if (choice === "" || choice === "1") {
+            currentId = suggestedId;
+            break;
+          } else if (choice === "2") {
+            while (true) {
+              const customId = (await io.prompt("Enter new Project ID: ")).trim();
+              if (!/^[a-z][a-z0-9-]{4,28}[a-z0-9]$/.test(customId)) {
+                io.error(
+                  "Project ID must be 6-30 characters, start with a lowercase letter, and contain only lowercase letters, digits, and hyphens."
+                );
+                continue;
+              }
+              currentId = customId;
+              break;
+            }
+            break;
+          } else {
+            io.error("Invalid choice. Please select 1 or 2.");
+          }
+        }
+
+        continue;
+      }
+    }
+    io.success(`✔ Created Google Cloud project: ${currentId}`);
+    return currentId;
+  }
+}
+
 export async function setGcloudProject(
   projectId: string,
   exec: ExecFn = defaultExecFn
@@ -685,20 +784,23 @@ export async function runSetupWizard(
     if (!existing) {
       if (options.yes) {
         io.log(`Project '${projectId}' does not exist. Creating new project...`);
-        if (!options.dryRun) {
-          await createProject(projectId, undefined, exec);
-        }
-        io.success(`✔ Created Google Cloud project: ${projectId}`);
+        projectId = await createProjectWithRetry(
+          projectId,
+          { dryRun: options.dryRun, yes: options.yes },
+          io,
+          exec
+        );
       } else {
         const createIt = await io.confirm(`Project '${projectId}' does not exist. Would you like to create it?`);
         if (!createIt) {
           throw new Error(`Project '${projectId}' does not exist.`);
         }
-        io.log(`Creating project '${projectId}'...`);
-        if (!options.dryRun) {
-          await createProject(projectId, undefined, exec);
-        }
-        io.success(`✔ Created Google Cloud project: ${projectId}`);
+        projectId = await createProjectWithRetry(
+          projectId,
+          { dryRun: options.dryRun, yes: options.yes },
+          io,
+          exec
+        );
       }
     } else {
       io.success(`✔ Using Google Cloud project: ${projectId} (${existing.name})`);
@@ -721,18 +823,20 @@ export async function runSetupWizard(
 
       const selection = await io.prompt("Select a project number or 'C' to create new: ");
       if (selection.toLowerCase() === "c") {
-        const newId = await io.prompt("Enter new Project ID (e.g. medusa-retail-store): ");
+        const defaultNewId = generateUniqueProjectId("medusa-retail");
+        const newIdInput = await io.prompt(`Enter new Project ID (default: ${defaultNewId}): `);
+        const newId = newIdInput.trim() || defaultNewId;
         if (!/^[a-z][a-z0-9-]{4,28}[a-z0-9]$/.test(newId)) {
           throw new Error(
             "Project ID must be 6-30 characters, start with a lowercase letter, and contain only lowercase letters, digits, and hyphens."
           );
         }
-        io.log(`Creating project '${newId}'...`);
-        if (!options.dryRun) {
-          await createProject(newId, undefined, exec);
-        }
-        projectId = newId;
-        io.success(`✔ Created Google Cloud project: ${projectId}`);
+        projectId = await createProjectWithRetry(
+          newId,
+          { dryRun: options.dryRun, yes: options.yes },
+          io,
+          exec
+        );
       } else {
         const num = parseInt(selection, 10);
         if (isNaN(num) || num < 1 || num > projects.length) {
@@ -742,18 +846,20 @@ export async function runSetupWizard(
         io.success(`✔ Selected project: ${projectId}`);
       }
     } else {
-      const newId = await io.prompt("Enter new Project ID to create: ");
+      const defaultNewId = generateUniqueProjectId("medusa-retail");
+      const newIdInput = await io.prompt(`Enter new Project ID (default: ${defaultNewId}): `);
+      const newId = newIdInput.trim() || defaultNewId;
       if (!/^[a-z][a-z0-9-]{4,28}[a-z0-9]$/.test(newId)) {
         throw new Error(
           "Project ID must be 6-30 characters, start with a lowercase letter, and contain only lowercase letters, digits, and hyphens."
         );
       }
-      io.log(`Creating project '${newId}'...`);
-      if (!options.dryRun) {
-        await createProject(newId, undefined, exec);
-      }
-      projectId = newId;
-      io.success(`✔ Created Google Cloud project: ${projectId}`);
+      projectId = await createProjectWithRetry(
+        newId,
+        { dryRun: options.dryRun, yes: options.yes },
+        io,
+        exec
+      );
     }
   }
 

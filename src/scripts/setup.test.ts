@@ -24,6 +24,8 @@ import {
   updateGitignore,
   verifyCatalogBranch,
   runSetupWizard,
+  generateUniqueProjectId,
+  createProjectWithRetry,
   SetupOptions,
   SetupIO,
   ExecFn,
@@ -536,6 +538,452 @@ describe("setup CLI - runSetupWizard orchestration", () => {
     // In dry run, services enable, keys create, etc. should not be called
     expect(executedCommands.some((c) => c.args[0] === "services" && c.args[1] === "enable")).toBe(false);
     expect(executedCommands.some((c) => c.args[0] === "iam" && c.args[2] === "keys")).toBe(false);
+  });
+});
+
+describe("setup CLI - project ID generation and formatting", () => {
+  it("generateUniqueProjectId: formats with default base medusa-retail and 6-digit random suffix", () => {
+    const id = generateUniqueProjectId();
+    expect(id).toMatch(/^medusa-retail-\d{6}$/);
+    expect(id.length).toBeGreaterThanOrEqual(6);
+    expect(id.length).toBeLessThanOrEqual(30);
+    // Valid GCP project ID regex
+    expect(id).toMatch(/^[a-z][a-z0-9-]{4,28}[a-z0-9]$/);
+  });
+
+  it("generateUniqueProjectId: enforces GCP character and length constraints (6-30 chars)", () => {
+    // Standard base
+    const id1 = generateUniqueProjectId("my-store");
+    expect(id1).toMatch(/^my-store-\d{6}$/);
+    expect(id1.length).toBeLessThanOrEqual(30);
+
+    // Very long base (over 23 characters) should be sliced to 23 chars so total <= 30 chars
+    const longBase = "a-very-long-project-name-that-exceeds-thirty-chars";
+    const id2 = generateUniqueProjectId(longBase);
+    expect(id2.length).toBeLessThanOrEqual(30);
+    expect(id2.length).toBeGreaterThanOrEqual(6);
+    expect(id2).toMatch(/^[a-z][a-z0-9-]{4,28}[a-z0-9]$/);
+    expect(id2.endsWith("-")).toBe(false);
+
+    // Short base
+    const id3 = generateUniqueProjectId("a");
+    expect(id3.length).toBeGreaterThanOrEqual(6);
+    expect(id3.length).toBeLessThanOrEqual(30);
+    expect(id3).toMatch(/^[a-z][a-z0-9-]{4,28}[a-z0-9]$/);
+  });
+
+  it("generateUniqueProjectId: sanitizes invalid characters, uppercase, and numbers at start", () => {
+    // Upper case and special characters
+    const id1 = generateUniqueProjectId("My Store! #123");
+    expect(id1).toMatch(/^my-store-123-\d{6}$/);
+    expect(id1).toMatch(/^[a-z][a-z0-9-]{4,28}[a-z0-9]$/);
+
+    // Leading digits (GCP requires project IDs to start with a letter)
+    const id2 = generateUniqueProjectId("123-numbers");
+    expect(id2).toMatch(/^p-123-numbers-\d{6}$/);
+    expect(id2).toMatch(/^[a-z][a-z0-9-]{4,28}[a-z0-9]$/);
+
+    // Empty or non-letter base falls back to medusa-retail
+    const id3 = generateUniqueProjectId("---");
+    expect(id3).toMatch(/^medusa-retail-\d{6}$/);
+
+    // Base that already has a 6-digit suffix should replace rather than append another suffix
+    const id4 = generateUniqueProjectId("medusa-retail-123456");
+    expect(id4).toMatch(/^medusa-retail-\d{6}$/);
+  });
+
+  it("generateUniqueProjectId: produces distinct suffixes across multiple invocations", () => {
+    const ids = new Set<string>();
+    for (let i = 0; i < 20; i++) {
+      ids.add(generateUniqueProjectId());
+    }
+    // With 6-digit random numbers, 20 invocations should produce all distinct IDs
+    expect(ids.size).toBe(20);
+  });
+});
+
+describe("setup CLI - project creation conflict retry loop (createProjectWithRetry)", () => {
+  it("succeeds on first attempt when no collision occurs", async () => {
+    const mockExec: ExecFn = vi.fn().mockResolvedValue({ stdout: "", stderr: "", code: 0 });
+    const io = {
+      prompt: vi.fn(),
+      confirm: vi.fn(),
+      log: vi.fn(),
+      error: vi.fn(),
+      warn: vi.fn(),
+      success: vi.fn(),
+    };
+
+    const finalId = await createProjectWithRetry("my-new-proj", {}, io, mockExec);
+    expect(finalId).toBe("my-new-proj");
+    expect(mockExec).toHaveBeenCalledWith("gcloud", ["projects", "create", "my-new-proj"]);
+    expect(io.success).toHaveBeenCalledWith("✔ Created Google Cloud project: my-new-proj");
+  });
+
+  it("non-interactive mode (--yes): automatically retries with suggested ID when collision detected", async () => {
+    let callCount = 0;
+    const mockExec: ExecFn = vi.fn().mockImplementation(async (cmd, args) => {
+      callCount++;
+      if (callCount === 1) {
+        return {
+          stdout: "",
+          stderr: "ERROR: (gcloud.projects.create) Project IDs must be unique. The project ID 'colliding-proj' is already in use.",
+          code: 1,
+        };
+      }
+      return { stdout: "", stderr: "", code: 0 };
+    });
+
+    const warns: string[] = [];
+    const io = {
+      prompt: vi.fn(),
+      confirm: vi.fn(),
+      log: vi.fn(),
+      error: vi.fn(),
+      warn: (msg: string) => warns.push(msg),
+      success: vi.fn(),
+    };
+
+    const finalId = await createProjectWithRetry("colliding-proj", { yes: true }, io, mockExec);
+    expect(finalId).toMatch(/^colliding-proj-\d{6}$/);
+    expect(mockExec).toHaveBeenCalledTimes(2);
+    expect(warns.some((w) => w.includes("already in use"))).toBe(true);
+    expect(warns.some((w) => w.includes(finalId))).toBe(true);
+  });
+
+  it("non-interactive mode: handles 'already exists' collision error", async () => {
+    let callCount = 0;
+    const mockExec: ExecFn = vi.fn().mockImplementation(async (cmd, args) => {
+      callCount++;
+      if (callCount === 1) {
+        return {
+          stdout: "",
+          stderr: "ERROR: Project 'taken-proj' already exists in Google Cloud.",
+          code: 1,
+        };
+      }
+      return { stdout: "", stderr: "", code: 0 };
+    });
+
+    const io = {
+      prompt: vi.fn(),
+      confirm: vi.fn(),
+      log: vi.fn(),
+      error: vi.fn(),
+      warn: vi.fn(),
+      success: vi.fn(),
+    };
+
+    const finalId = await createProjectWithRetry("taken-proj", { yes: true }, io, mockExec);
+    expect(finalId).toMatch(/^taken-proj-\d{6}$/);
+    expect(mockExec).toHaveBeenCalledTimes(2);
+  });
+
+  it("rethrows non-collision errors immediately without retrying", async () => {
+    const mockExec: ExecFn = vi.fn().mockResolvedValue({
+      stdout: "",
+      stderr: "ERROR: (gcloud.projects.create) User does not have permission 'resourcemanager.projects.create'.",
+      code: 1,
+    });
+
+    const io = {
+      prompt: vi.fn(),
+      confirm: vi.fn(),
+      log: vi.fn(),
+      error: vi.fn(),
+      warn: vi.fn(),
+      success: vi.fn(),
+    };
+
+    await expect(
+      createProjectWithRetry("perm-denied-proj", { yes: true }, io, mockExec)
+    ).rejects.toThrow("resourcemanager.projects.create");
+    expect(mockExec).toHaveBeenCalledTimes(1);
+  });
+
+  it("interactive mode: displays collision warning and prompts user; accepts option 1 (suggested ID)", async () => {
+    let callCount = 0;
+    let createdWithId = "";
+    const mockExec: ExecFn = vi.fn().mockImplementation(async (cmd, args) => {
+      callCount++;
+      if (callCount === 1) {
+        return {
+          stdout: "",
+          stderr: "ERROR: The project ID 'my-store' is already in use by another project.",
+          code: 1,
+        };
+      }
+      createdWithId = args[2];
+      return { stdout: "", stderr: "", code: 0 };
+    });
+
+    const logs: string[] = [];
+    const warns: string[] = [];
+    const io = {
+      prompt: vi.fn().mockResolvedValueOnce("1"), // user selects option 1
+      confirm: vi.fn(),
+      log: (msg: string) => logs.push(msg),
+      error: vi.fn(),
+      warn: (msg: string) => warns.push(msg),
+      success: vi.fn(),
+    };
+
+    const finalId = await createProjectWithRetry("my-store", { yes: false }, io, mockExec);
+    expect(finalId).toMatch(/^my-store-\d{6}$/);
+    expect(finalId).toBe(createdWithId);
+    expect(warns.some((w) => w.includes("globally unique"))).toBe(true);
+    expect(logs.some((l) => l.includes("Suggested alternative:"))).toBe(true);
+    expect(io.prompt).toHaveBeenCalledWith("Choose option [1/2] (default: 1): ");
+  });
+
+  it("interactive mode: default empty input selects option 1 (suggested ID)", async () => {
+    let callCount = 0;
+    const mockExec: ExecFn = vi.fn().mockImplementation(async (cmd, args) => {
+      callCount++;
+      if (callCount === 1) {
+        return {
+          stdout: "",
+          stderr: "ERROR: Project already exists",
+          code: 1,
+        };
+      }
+      return { stdout: "", stderr: "", code: 0 };
+    });
+
+    const io = {
+      prompt: vi.fn().mockResolvedValueOnce(""), // user hits enter
+      confirm: vi.fn(),
+      log: vi.fn(),
+      error: vi.fn(),
+      warn: vi.fn(),
+      success: vi.fn(),
+    };
+
+    const finalId = await createProjectWithRetry("my-store", { yes: false }, io, mockExec);
+    expect(finalId).toMatch(/^my-store-\d{6}$/);
+    expect(mockExec).toHaveBeenCalledTimes(2);
+  });
+
+  it("interactive mode: selects option 2 and prompts for custom ID, validating format", async () => {
+    let callCount = 0;
+    const mockExec: ExecFn = vi.fn().mockImplementation(async (cmd, args) => {
+      callCount++;
+      if (callCount === 1) {
+        return {
+          stdout: "",
+          stderr: "ERROR: project already exists",
+          code: 1,
+        };
+      }
+      return { stdout: "", stderr: "", code: 0 };
+    });
+
+    const errors: string[] = [];
+    const io = {
+      prompt: vi
+        .fn()
+        .mockResolvedValueOnce("2") // Choose option 2
+        .mockResolvedValueOnce("invalid ID with spaces") // First input invalid
+        .mockResolvedValueOnce("valid-custom-id"), // Second input valid
+      confirm: vi.fn(),
+      log: vi.fn(),
+      error: (msg: string) => errors.push(msg),
+      warn: vi.fn(),
+      success: vi.fn(),
+    };
+
+    const finalId = await createProjectWithRetry("original-id", { yes: false }, io, mockExec);
+    expect(finalId).toBe("valid-custom-id");
+    expect(errors.some((e) => e.includes("Project ID must be 6-30 characters"))).toBe(true);
+    expect(mockExec).toHaveBeenLastCalledWith("gcloud", ["projects", "create", "valid-custom-id"]);
+  });
+
+  it("interactive mode: handles subsequent collision on custom ID and recovers", async () => {
+    let callCount = 0;
+    const mockExec: ExecFn = vi.fn().mockImplementation(async (cmd, args) => {
+      callCount++;
+      if (callCount <= 2) {
+        // Both first ID and custom ID collide
+        return {
+          stdout: "",
+          stderr: "ERROR: already in use",
+          code: 1,
+        };
+      }
+      return { stdout: "", stderr: "", code: 0 };
+    });
+
+    const io = {
+      prompt: vi
+        .fn()
+        .mockResolvedValueOnce("2") // Option 2 for first collision
+        .mockResolvedValueOnce("second-colliding-id") // Custom ID (which also collides)
+        .mockResolvedValueOnce("1"), // Option 1 (suggested ID) for second collision
+      confirm: vi.fn(),
+      log: vi.fn(),
+      error: vi.fn(),
+      warn: vi.fn(),
+      success: vi.fn(),
+    };
+
+    const finalId = await createProjectWithRetry("first-colliding-id", { yes: false }, io, mockExec);
+    expect(finalId).toMatch(/^second-colliding-id-\d{6}$/);
+    expect(mockExec).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe("setup CLI - interactive project selection with default suggestion on empty prompt", () => {
+  it("uses generated default project ID when user creates new project and presses Enter", async () => {
+    const io = {
+      prompt: vi
+        .fn()
+        .mockResolvedValueOnce("c") // User selects 'c' to create new project
+        .mockResolvedValueOnce(""), // User presses Enter on new Project ID prompt
+      confirm: vi.fn().mockResolvedValue(true),
+      log: vi.fn(),
+      error: vi.fn(),
+      warn: vi.fn(),
+      success: vi.fn(),
+    };
+
+    const executedCommands: Array<{ cmd: string; args: string[] }> = [];
+    const mockExec: ExecFn = vi.fn().mockImplementation(async (cmd, args) => {
+      executedCommands.push({ cmd, args });
+      if (args[0] === "--version") return { stdout: "Google Cloud SDK 480.0.0", stderr: "", code: 0 };
+      if (args[0] === "auth" && args[1] === "list") return { stdout: "dev@example.com", stderr: "", code: 0 };
+      if (args[0] === "projects" && args[1] === "list") {
+        return {
+          stdout: JSON.stringify([{ projectId: "existing-proj-1", name: "Existing Proj 1" }]),
+          stderr: "",
+          code: 0,
+        };
+      }
+      if (args[0] === "projects" && args[1] === "create") return { stdout: "", stderr: "", code: 0 };
+      if (args[0] === "config" && args[1] === "set") return { stdout: "", stderr: "", code: 0 };
+      if (args[0] === "billing" && args[1] === "projects") {
+        return { stdout: JSON.stringify({ billingEnabled: true }), stderr: "", code: 0 };
+      }
+      if (args[0] === "services" && args[1] === "enable") return { stdout: "", stderr: "", code: 0 };
+      if (args[0] === "iam" && args[1] === "service-accounts" && args[2] === "describe") {
+        return { stdout: "", stderr: "", code: 0 };
+      }
+      if (args[0] === "projects" && args[1] === "add-iam-policy-binding") {
+        return { stdout: "", stderr: "", code: 0 };
+      }
+      return { stdout: "", stderr: "", code: 0 };
+    });
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "setup-default-id-test-"));
+    const envFile = path.join(tmpDir, ".env");
+    const keyPath = path.join(tmpDir, "key.json");
+    fs.writeFileSync(keyPath, "{}", "utf-8");
+
+    try {
+      await runSetupWizard(
+        {
+          keyPath,
+          envFile,
+          skipCatalogVerify: true,
+        },
+        io as any,
+        mockExec
+      );
+
+      // Verify the prompt question included the generated default
+      const promptCall = io.prompt.mock.calls[1][0];
+      expect(promptCall).toMatch(/Enter new Project ID \(default: medusa-retail-\d{6}\):/);
+
+      // Verify createProject was called with the generated default ID
+      const createCommand = executedCommands.find((c) => c.args[0] === "projects" && c.args[1] === "create");
+      expect(createCommand).toBeDefined();
+      expect(createCommand?.args[2]).toMatch(/^medusa-retail-\d{6}$/);
+
+      // Verify .env was written with that ID
+      const envContent = fs.readFileSync(envFile, "utf-8");
+      expect(envContent).toContain(`GCP_RETAIL_PROJECT_ID=${createCommand?.args[2]}`);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("collision during runSetupWizard in non-interactive mode (--yes) recovers and writes correct .env", async () => {
+    const executedCommands: Array<{ cmd: string; args: string[] }> = [];
+    let createCount = 0;
+
+    const mockExec: ExecFn = vi.fn().mockImplementation(async (cmd, args) => {
+      executedCommands.push({ cmd, args });
+      if (args[0] === "--version") return { stdout: "Google Cloud SDK 480.0.0", stderr: "", code: 0 };
+      if (args[0] === "auth" && args[1] === "list") return { stdout: "dev@example.com", stderr: "", code: 0 };
+      if (args[0] === "projects" && args[1] === "describe") return { stdout: "", stderr: "Not found", code: 1 };
+      if (args[0] === "projects" && args[1] === "create") {
+        createCount++;
+        if (createCount === 1) {
+          return {
+            stdout: "",
+            stderr: "ERROR: (gcloud.projects.create) Project IDs must be unique. The project ID 'colliding-store' is already in use.",
+            code: 1,
+          };
+        }
+        return { stdout: "", stderr: "", code: 0 };
+      }
+      if (args[0] === "config" && args[1] === "set") return { stdout: "", stderr: "", code: 0 };
+      if (args[0] === "billing" && args[1] === "projects") {
+        return { stdout: JSON.stringify({ billingEnabled: true }), stderr: "", code: 0 };
+      }
+      if (args[0] === "services" && args[1] === "enable") return { stdout: "", stderr: "", code: 0 };
+      if (args[0] === "iam" && args[1] === "service-accounts" && args[2] === "describe") {
+        return { stdout: "", stderr: "", code: 0 };
+      }
+      if (args[0] === "projects" && args[1] === "add-iam-policy-binding") {
+        return { stdout: "", stderr: "", code: 0 };
+      }
+      return { stdout: "", stderr: "", code: 0 };
+    });
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "setup-retry-wizard-test-"));
+    const envFile = path.join(tmpDir, ".env");
+    const keyPath = path.join(tmpDir, "key.json");
+    fs.writeFileSync(keyPath, "{}", "utf-8");
+
+    const io = {
+      prompt: vi.fn(),
+      confirm: vi.fn().mockResolvedValue(true),
+      log: vi.fn(),
+      error: vi.fn(),
+      warn: vi.fn(),
+      success: vi.fn(),
+    };
+
+    try {
+      await runSetupWizard(
+        {
+          projectId: "colliding-store",
+          keyPath,
+          envFile,
+          yes: true,
+          skipCatalogVerify: true,
+        },
+        io as any,
+        mockExec
+      );
+
+      // Verify createProject was called twice: once with original, then with suffixed
+      const createCommands = executedCommands.filter((c) => c.args[0] === "projects" && c.args[1] === "create");
+      expect(createCommands).toHaveLength(2);
+      expect(createCommands[0].args[2]).toBe("colliding-store");
+      const retryId = createCommands[1].args[2];
+      expect(retryId).toMatch(/^colliding-store-\d{6}$/);
+
+      // Verify gcloud config set project was called with the recovered retryId
+      const setProjCommand = executedCommands.find((c) => c.args[0] === "config" && c.args[1] === "set" && c.args[2] === "project");
+      expect(setProjCommand?.args[3]).toBe(retryId);
+
+      // Verify .env contains the recovered retryId
+      const envContent = fs.readFileSync(envFile, "utf-8");
+      expect(envContent).toContain(`GCP_RETAIL_PROJECT_ID=${retryId}`);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });
 
