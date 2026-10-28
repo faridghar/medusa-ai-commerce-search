@@ -1147,10 +1147,22 @@ export async function runSetupWizard(
         billingAccounts.forEach((acc, idx) => {
           io.log(`  [${idx + 1}] ${acc.displayName} (${acc.id})`);
         });
-        const selection = await io.prompt(`Select a billing account [1-${billingAccounts.length}]: `);
-        const idx = parseInt(selection, 10);
-        if (!isNaN(idx) && idx >= 1 && idx <= billingAccounts.length) {
-          targetBillingAccount = billingAccounts[idx - 1].id;
+        while (true) {
+          const selection = await io.prompt(
+            `Select a billing account [1-${billingAccounts.length}] (default: 1): `
+          );
+          const trimmed = selection.trim();
+          const rawChoice = trimmed === "" ? "1" : trimmed;
+          const idx = parseInt(rawChoice, 10);
+          if (/^\d+$/.test(rawChoice) && !isNaN(idx) && idx >= 1 && idx <= billingAccounts.length) {
+            targetBillingAccount = billingAccounts[idx - 1].id;
+            break;
+          }
+          io.error(
+            billingAccounts.length === 1
+              ? "Invalid selection. Please enter 1."
+              : `Invalid selection. Please enter a number between 1 and ${billingAccounts.length}.`
+          );
         }
       }
     }

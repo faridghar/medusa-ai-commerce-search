@@ -953,6 +953,192 @@ describe("setup CLI - runSetupWizard orchestration", () => {
     expect(io.warns.some((w) => w.includes("Please link billing in the Google Cloud Console"))).toBe(false);
   });
 
+  it("defaults to option 1 when user presses Enter or inputs whitespace on billing account selection prompt", async () => {
+    const io = createMockIO();
+    const executedCommands: Array<{ cmd: string; args: string[] }> = [];
+
+    const mockExec: ExecFn = vi.fn().mockImplementation(async (cmd, args) => {
+      executedCommands.push({ cmd, args });
+      if (args[0] === "--version") return { stdout: "Google Cloud SDK 480.0.0", stderr: "", code: 0 };
+      if (args[0] === "auth" && args[1] === "list") return { stdout: "dev@example.com", stderr: "", code: 0 };
+      if (args[0] === "projects" && args[1] === "describe") return { stdout: JSON.stringify({ projectId: "bill-proj", name: "Billing Project" }), stderr: "", code: 0 };
+      if (args[0] === "config" && args[1] === "set") return { stdout: "", stderr: "", code: 0 };
+      if (args[0] === "billing" && args[1] === "projects" && args[2] === "describe") {
+        return { stdout: JSON.stringify({ billingEnabled: false }), stderr: "", code: 0 };
+      }
+      if (args[0] === "billing" && args[1] === "accounts" && args[2] === "list") {
+        return {
+          stdout: JSON.stringify([
+            { name: "billingAccounts/000001-AAAAAA-BBBBBB", displayName: "Default Billing Account", open: true },
+            { name: "billingAccounts/000002-CCCCCC-DDDDDD", displayName: "Secondary Billing Account", open: true },
+          ]),
+          stderr: "",
+          code: 0,
+        };
+      }
+      if (args[0] === "billing" && args[1] === "projects" && args[2] === "link") {
+        return { stdout: "", stderr: "", code: 0 };
+      }
+      if (args[0] === "services" && args[1] === "enable") return { stdout: "", stderr: "", code: 0 };
+      if (args[0] === "iam" && args[1] === "service-accounts" && args[2] === "describe") {
+        return { stdout: "", stderr: "", code: 0 };
+      }
+      fs.writeFileSync(keyPath, "{}", "utf-8");
+      return { stdout: "", stderr: "", code: 0 };
+    });
+
+    (io.prompt as any).mockImplementation(async (question: string) => {
+      if (question.includes("Select a billing account")) {
+        return "   ";
+      }
+      return "";
+    });
+
+    await runSetupWizard(
+      {
+        projectId: "bill-proj",
+        keyPath,
+        envFile,
+        skipCatalogVerify: true,
+      },
+      io,
+      mockExec
+    );
+
+    expect(io.prompt).toHaveBeenCalledWith("Select a billing account [1-2] (default: 1): ");
+
+    const linkCall = executedCommands.find(
+      (c) => c.args[0] === "billing" && c.args[1] === "projects" && c.args[2] === "link"
+    );
+    expect(linkCall).toBeDefined();
+    expect(linkCall?.args).toContain("--billing-account=000001-AAAAAA-BBBBBB");
+    expect(io.successes.some((s) => s.includes("Linked billing account successfully"))).toBe(true);
+    expect(io.warns.some((w) => w.includes("Please link billing in the Google Cloud Console"))).toBe(false);
+  });
+
+  it("re-prompts when invalid input is entered for billing account selection until valid input is provided", async () => {
+    const io = createMockIO();
+    const executedCommands: Array<{ cmd: string; args: string[] }> = [];
+
+    const mockExec: ExecFn = vi.fn().mockImplementation(async (cmd, args) => {
+      executedCommands.push({ cmd, args });
+      if (args[0] === "--version") return { stdout: "Google Cloud SDK 480.0.0", stderr: "", code: 0 };
+      if (args[0] === "auth" && args[1] === "list") return { stdout: "dev@example.com", stderr: "", code: 0 };
+      if (args[0] === "projects" && args[1] === "describe") return { stdout: JSON.stringify({ projectId: "bill-proj", name: "Billing Project" }), stderr: "", code: 0 };
+      if (args[0] === "config" && args[1] === "set") return { stdout: "", stderr: "", code: 0 };
+      if (args[0] === "billing" && args[1] === "projects" && args[2] === "describe") {
+        return { stdout: JSON.stringify({ billingEnabled: false }), stderr: "", code: 0 };
+      }
+      if (args[0] === "billing" && args[1] === "accounts" && args[2] === "list") {
+        return {
+          stdout: JSON.stringify([
+            { name: "billingAccounts/000001-AAAAAA-BBBBBB", displayName: "Default Billing Account", open: true },
+            { name: "billingAccounts/000002-CCCCCC-DDDDDD", displayName: "Secondary Billing Account", open: true },
+          ]),
+          stderr: "",
+          code: 0,
+        };
+      }
+      if (args[0] === "billing" && args[1] === "projects" && args[2] === "link") {
+        return { stdout: "", stderr: "", code: 0 };
+      }
+      if (args[0] === "services" && args[1] === "enable") return { stdout: "", stderr: "", code: 0 };
+      if (args[0] === "iam" && args[1] === "service-accounts" && args[2] === "describe") {
+        return { stdout: "", stderr: "", code: 0 };
+      }
+      fs.writeFileSync(keyPath, "{}", "utf-8");
+      return { stdout: "", stderr: "", code: 0 };
+    });
+
+    const billingAnswers = ["invalid", "5", "0", "2"];
+    let billingPromptCount = 0;
+    (io.prompt as any).mockImplementation(async (question: string) => {
+      if (question.includes("Select a billing account")) {
+        return billingAnswers[billingPromptCount++] ?? "2";
+      }
+      return "";
+    });
+
+    await runSetupWizard(
+      {
+        projectId: "bill-proj",
+        keyPath,
+        envFile,
+        skipCatalogVerify: true,
+      },
+      io,
+      mockExec
+    );
+
+    expect(billingPromptCount).toBe(4);
+    expect(
+      io.errors.filter((e) => e.includes("Invalid selection. Please enter a number between 1 and 2."))
+    ).toHaveLength(3);
+
+    const linkCall = executedCommands.find(
+      (c) => c.args[0] === "billing" && c.args[1] === "projects" && c.args[2] === "link"
+    );
+    expect(linkCall).toBeDefined();
+    expect(linkCall?.args).toContain("--billing-account=000002-CCCCCC-DDDDDD");
+    expect(io.successes.some((s) => s.includes("Linked billing account successfully"))).toBe(true);
+    expect(io.warns.some((w) => w.includes("Please link billing in the Google Cloud Console"))).toBe(false);
+  });
+
+  it("displays manual console fallback when billingAccounts list is empty", async () => {
+    const io = createMockIO();
+    const executedCommands: Array<{ cmd: string; args: string[] }> = [];
+
+    const mockExec: ExecFn = vi.fn().mockImplementation(async (cmd, args) => {
+      executedCommands.push({ cmd, args });
+      if (args[0] === "--version") return { stdout: "Google Cloud SDK 480.0.0", stderr: "", code: 0 };
+      if (args[0] === "auth" && args[1] === "list") return { stdout: "dev@example.com", stderr: "", code: 0 };
+      if (args[0] === "projects" && args[1] === "describe") return { stdout: JSON.stringify({ projectId: "bill-proj", name: "Billing Project" }), stderr: "", code: 0 };
+      if (args[0] === "config" && args[1] === "set") return { stdout: "", stderr: "", code: 0 };
+      if (args[0] === "billing" && args[1] === "projects" && args[2] === "describe") {
+        return { stdout: JSON.stringify({ billingEnabled: false }), stderr: "", code: 0 };
+      }
+      if (args[0] === "billing" && args[1] === "accounts" && args[2] === "list") {
+        return {
+          stdout: JSON.stringify([]),
+          stderr: "",
+          code: 0,
+        };
+      }
+      if (args[0] === "services" && args[1] === "enable") return { stdout: "", stderr: "", code: 0 };
+      if (args[0] === "iam" && args[1] === "service-accounts" && args[2] === "describe") {
+        return { stdout: "", stderr: "", code: 0 };
+      }
+      fs.writeFileSync(keyPath, "{}", "utf-8");
+      return { stdout: "", stderr: "", code: 0 };
+    });
+
+    await runSetupWizard(
+      {
+        projectId: "bill-proj",
+        keyPath,
+        envFile,
+        skipCatalogVerify: true,
+      },
+      io,
+      mockExec
+    );
+
+    // Prompt for billing account selection should NOT be called
+    expect(
+      (io.prompt as any).mock.calls.some((call: any[]) =>
+        call[0]?.includes("Select a billing account")
+      )
+    ).toBe(false);
+
+    // Fallback console warning was displayed
+    expect(io.warns.some((w) => w.includes("Please link billing in the Google Cloud Console"))).toBe(true);
+    // Link command was not called
+    const linkCall = executedCommands.find(
+      (c) => c.args[0] === "billing" && c.args[1] === "projects" && c.args[2] === "link"
+    );
+    expect(linkCall).toBeUndefined();
+  });
+
   it("simulates commands in dry-run mode without modifying resources", async () => {
     const io = createMockIO();
     const executedCommands: Array<{ cmd: string; args: string[] }> = [];
