@@ -359,7 +359,7 @@ describe("setup CLI - GCP and gcloud operations", () => {
     ]);
   });
 
-  it("linkBilling: passes --quiet and links billing account", async () => {
+  it("linkBilling: passes --billing-project and --quiet and links billing account", async () => {
     const linkExec: ExecFn = vi.fn().mockResolvedValue({ stdout: "", stderr: "", code: 0 });
     await linkBilling("my-proj", "billingAccounts/012345-ABCDEF-678901", linkExec);
     expect(linkExec).toHaveBeenCalledWith("gcloud", [
@@ -368,8 +368,20 @@ describe("setup CLI - GCP and gcloud operations", () => {
       "link",
       "my-proj",
       "--billing-account=012345-ABCDEF-678901",
+      "--billing-project=my-proj",
       "--quiet",
     ]);
+  });
+
+  it("linkBilling: throws descriptive error on failure", async () => {
+    const linkExec: ExecFn = vi.fn().mockResolvedValue({
+      stdout: "",
+      stderr: "ERROR: (gcloud.billing.projects.link) Cloud Billing API has not been used in project my-proj before or it is disabled.",
+      code: 1,
+    });
+    await expect(
+      linkBilling("my-proj", "billingAccounts/012345-ABCDEF-678901", linkExec)
+    ).rejects.toThrow("Failed to link billing account '012345-ABCDEF-678901' to project 'my-proj'");
   });
 
   it("enableServices & enableApis: enables retail and serviceusage APIs with --quiet", async () => {
@@ -658,6 +670,59 @@ describe("setup CLI - runSetupWizard orchestration", () => {
     const envContent = fs.readFileSync(envFile, "utf-8");
     expect(envContent).toContain("GCP_RETAIL_PROJECT_ID=test-store");
     expect(envContent).toContain(`GCP_RETAIL_KEY_PATH=${keyPath}`);
+  });
+
+  it("links billing account passing --billing-project when billing is not enabled", async () => {
+    const io = createMockIO();
+    const executedCommands: Array<{ cmd: string; args: string[] }> = [];
+
+    const mockExec: ExecFn = vi.fn().mockImplementation(async (cmd, args) => {
+      executedCommands.push({ cmd, args });
+      if (args[0] === "--version") return { stdout: "Google Cloud SDK 480.0.0", stderr: "", code: 0 };
+      if (args[0] === "auth" && args[1] === "list") return { stdout: "dev@example.com", stderr: "", code: 0 };
+      if (args[0] === "projects" && args[1] === "describe") return { stdout: JSON.stringify({ projectId: "bill-store", name: "Billing Store" }), stderr: "", code: 0 };
+      if (args[0] === "config" && args[1] === "set") return { stdout: "", stderr: "", code: 0 };
+      if (args[0] === "billing" && args[1] === "projects" && args[2] === "describe") {
+        return { stdout: JSON.stringify({ billingEnabled: false }), stderr: "", code: 0 };
+      }
+      if (args[0] === "billing" && args[1] === "projects" && args[2] === "link") {
+        return { stdout: "", stderr: "", code: 0 };
+      }
+      if (args[0] === "services" && args[1] === "enable") return { stdout: "", stderr: "", code: 0 };
+      if (args[0] === "iam" && args[1] === "service-accounts" && args[2] === "describe") {
+        return { stdout: "", stderr: "", code: 0 };
+      }
+      fs.writeFileSync(keyPath, "{}", "utf-8");
+      return { stdout: "", stderr: "", code: 0 };
+    });
+
+    await runSetupWizard(
+      {
+        projectId: "bill-store",
+        billingAccount: "012345-ABCDEF-678901",
+        keyPath,
+        envFile,
+        yes: true,
+        skipCatalogVerify: true,
+      },
+      io,
+      mockExec
+    );
+
+    const linkCommand = executedCommands.find(
+      (c) => c.args[0] === "billing" && c.args[1] === "projects" && c.args[2] === "link"
+    );
+    expect(linkCommand).toBeDefined();
+    expect(linkCommand?.args).toEqual([
+      "billing",
+      "projects",
+      "link",
+      "bill-store",
+      "--billing-account=012345-ABCDEF-678901",
+      "--billing-project=bill-store",
+      "--quiet",
+    ]);
+    expect(io.successes.some((s) => s.includes("Linked billing account successfully"))).toBe(true);
   });
 
   it("simulates commands in dry-run mode without modifying resources", async () => {

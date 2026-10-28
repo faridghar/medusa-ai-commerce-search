@@ -544,6 +544,7 @@ export async function linkBilling(
     "link",
     projectId,
     `--billing-account=${cleanId}`,
+    `--billing-project=${projectId}`,
     "--quiet",
   ]);
   if (code !== 0) {
