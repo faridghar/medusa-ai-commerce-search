@@ -31,14 +31,64 @@ export interface SetupIO {
 export type ExecFn = (
   cmd: string,
   args: string[],
-  options?: { input?: string }
+  options?: { input?: string; timeoutMs?: number }
 ) => Promise<{ stdout: string; stderr: string; code: number }>;
 
 export const defaultExecFn: ExecFn = (cmd, args, options) => {
+  const timeoutMs = options?.timeoutMs ?? 30000;
   return new Promise((resolve) => {
-    const cp = spawn(cmd, args, { stdio: ["pipe", "pipe", "pipe"] });
+    let resolved = false;
     let stdout = "";
     let stderr = "";
+
+    let timer: NodeJS.Timeout | undefined;
+    let killTimer: NodeJS.Timeout | undefined;
+
+    const cleanupTimers = () => {
+      if (timer) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+      if (killTimer) {
+        clearTimeout(killTimer);
+        killTimer = undefined;
+      }
+    };
+
+    const finish = (result: { stdout: string; stderr: string; code: number }) => {
+      if (resolved) return;
+      resolved = true;
+      cleanupTimers();
+      resolve(result);
+    };
+
+    const cp = spawn(cmd, args, { stdio: ["pipe", "pipe", "pipe"] });
+
+    if (timeoutMs > 0) {
+      timer = setTimeout(() => {
+        try {
+          cp.kill("SIGTERM");
+        } catch {
+          // process may already have terminated
+        }
+        killTimer = setTimeout(() => {
+          try {
+            cp.kill("SIGKILL");
+          } catch {
+            // process may already have terminated
+          }
+        }, 2000);
+        killTimer.unref?.();
+
+        finish({
+          stdout,
+          stderr: `Command timed out after ${timeoutMs}ms: ${cmd} ${args.join(" ")}`,
+          code: 124,
+        });
+      }, timeoutMs);
+      timer.unref?.();
+    }
+
     if (options?.input) {
       cp.stdin.write(options.input);
       cp.stdin.end();
@@ -46,10 +96,10 @@ export const defaultExecFn: ExecFn = (cmd, args, options) => {
     cp.stdout.on("data", (data) => (stdout += data.toString()));
     cp.stderr.on("data", (data) => (stderr += data.toString()));
     cp.on("error", (err) => {
-      resolve({ stdout, stderr: err.message, code: 1 });
+      finish({ stdout, stderr: err.message, code: 1 });
     });
     cp.on("close", (code) => {
-      resolve({ stdout, stderr, code: code ?? 0 });
+      finish({ stdout, stderr, code: code ?? 0 });
     });
   });
 };
@@ -216,23 +266,50 @@ export async function getGcloudAuthAccount(exec: ExecFn = defaultExecFn): Promis
   }
 }
 
+export interface ProjectInfo {
+  projectId: string;
+  name: string;
+  parent?: {
+    id?: string;
+    type?: string;
+  };
+}
+
+export function formatProjectParent(parent?: { id?: string; type?: string }): string {
+  if (!parent || !parent.id) {
+    return "";
+  }
+  const rawType = (parent.type || "").trim().toLowerCase();
+  const typeLabel = rawType === "organization" ? "org" : rawType || "org";
+  return ` [${typeLabel}: ${parent.id}]`;
+}
+
 export async function listProjects(
   exec: ExecFn = defaultExecFn
-): Promise<Array<{ projectId: string; name: string }>> {
+): Promise<ProjectInfo[]> {
   try {
     const { stdout, code } = await exec("gcloud", [
       "projects",
       "list",
       "--filter=lifecycleState:ACTIVE",
-      "--format=json(projectId,name)",
+      "--format=json(projectId,name,parent.id,parent.type)",
     ]);
     if (code === 0 && stdout.trim()) {
       const parsed = JSON.parse(stdout.trim());
       if (Array.isArray(parsed)) {
-        return parsed.map((p) => ({
-          projectId: p.projectId || p.id,
-          name: p.name || p.projectId || p.id,
-        }));
+        return parsed.map((p) => {
+          const item: ProjectInfo = {
+            projectId: p.projectId || p.id,
+            name: p.name || p.projectId || p.id,
+          };
+          if (p.parent && (p.parent.id || p.parent.type)) {
+            item.parent = {
+              id: p.parent.id !== undefined && p.parent.id !== null ? String(p.parent.id) : undefined,
+              type: p.parent.type !== undefined && p.parent.type !== null ? String(p.parent.type) : undefined,
+            };
+          }
+          return item;
+        });
       }
     }
     return [];
@@ -391,14 +468,19 @@ export async function checkBilling(
   exec: ExecFn = defaultExecFn
 ): Promise<{ enabled: boolean; account?: string }> {
   try {
-    const { stdout, code } = await exec("gcloud", [
+    const { stdout, stderr, code } = await exec("gcloud", [
       "billing",
       "projects",
       "describe",
       projectId,
+      `--billing-project=${projectId}`,
+      "--quiet",
       "--format=json(billingAccountName,billingEnabled)",
     ]);
-    if (code === 0 && stdout.trim()) {
+    if (code !== 0 || /SERVICE_DISABLED|PERMISSION_DENIED/i.test(stderr || "")) {
+      return { enabled: false };
+    }
+    if (stdout.trim()) {
       const parsed = JSON.parse(stdout.trim());
       return {
         enabled: Boolean(parsed.billingEnabled),
@@ -414,16 +496,23 @@ export async function checkBilling(
 }
 
 export async function listBillingAccounts(
-  exec: ExecFn = defaultExecFn
+  exec: ExecFn = defaultExecFn,
+  projectId?: string
 ): Promise<Array<{ id: string; displayName: string }>> {
   try {
-    const { stdout, code } = await exec("gcloud", [
+    const args = [
       "billing",
       "accounts",
       "list",
       "--filter=open=true",
-      "--format=json(name,displayName,open)",
-    ]);
+      "--quiet",
+    ];
+    if (projectId) {
+      args.push(`--billing-project=${projectId}`);
+    }
+    args.push("--format=json(name,displayName,open)");
+
+    const { stdout, code } = await exec("gcloud", args);
     if (code === 0 && stdout.trim()) {
       const parsed = JSON.parse(stdout.trim());
       if (Array.isArray(parsed)) {
@@ -455,6 +544,7 @@ export async function linkBilling(
     "link",
     projectId,
     `--billing-account=${cleanId}`,
+    "--quiet",
   ]);
   if (code !== 0) {
     throw new Error(`Failed to link billing account '${cleanId}' to project '${projectId}': ${stderr}`);
@@ -471,11 +561,14 @@ export async function enableServices(
     "enable",
     ...services,
     `--project=${projectId}`,
+    "--quiet",
   ]);
   if (code !== 0) {
     throw new Error(`Failed to enable APIs (${services.join(", ")}) on project '${projectId}': ${stderr}`);
   }
 }
+
+export const enableApis = enableServices;
 
 export async function checkServiceAccountExists(
   projectId: string,
@@ -817,7 +910,8 @@ export async function runSetupWizard(
     if (projects.length > 0) {
       io.log(`\nAvailable Projects:`);
       projects.slice(0, 15).forEach((p, idx) => {
-        io.log(`  [${idx + 1}] ${p.projectId} (${p.name})`);
+        const parentContext = formatProjectParent(p.parent);
+        io.log(`  [${idx + 1}] ${p.projectId} (${p.name})${parentContext}`);
       });
       io.log(`  [C] Create a new project\n`);
 
@@ -881,7 +975,7 @@ export async function runSetupWizard(
     let targetBillingAccount = options.billingAccount?.trim();
 
     if (!targetBillingAccount) {
-      const billingAccounts = await listBillingAccounts(exec);
+      const billingAccounts = await listBillingAccounts(exec, projectId);
 
       if (billingAccounts.length === 1 && options.yes) {
         targetBillingAccount = billingAccounts[0].id;
