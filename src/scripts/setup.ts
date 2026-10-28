@@ -499,21 +499,9 @@ export async function listBillingAccounts(
   exec: ExecFn = defaultExecFn,
   projectId?: string
 ): Promise<Array<{ id: string; displayName: string }>> {
-  try {
-    const args = [
-      "billing",
-      "accounts",
-      "list",
-      "--filter=open=true",
-      "--quiet",
-    ];
-    if (projectId) {
-      args.push(`--billing-project=${projectId}`);
-    }
-    args.push("--format=json(name,displayName,open)");
-
-    const { stdout, code } = await exec("gcloud", args);
-    if (code === 0 && stdout.trim()) {
+  const parseAccounts = (stdout: string): Array<{ id: string; displayName: string }> => {
+    if (!stdout.trim()) return [];
+    try {
       const parsed = JSON.parse(stdout.trim());
       if (Array.isArray(parsed)) {
         return parsed.map((a) => {
@@ -525,11 +513,50 @@ export async function listBillingAccounts(
           };
         });
       }
+    } catch {
+      // ignore parse error
     }
     return [];
+  };
+
+  // 1. First query without --billing-project (billing accounts are account-level resources)
+  try {
+    const { stdout, code } = await exec("gcloud", [
+      "billing",
+      "accounts",
+      "list",
+      "--filter=open=true",
+      "--quiet",
+      "--format=json(name,displayName,open)",
+    ]);
+    if (code === 0) {
+      return parseAccounts(stdout);
+    }
   } catch {
-    return [];
+    // If the call throws, fall through to retry if projectId is provided
   }
+
+  // 2. Fallback: if exit code !== 0 and projectId is provided, retry with --billing-project
+  if (projectId) {
+    try {
+      const { stdout, code } = await exec("gcloud", [
+        "billing",
+        "accounts",
+        "list",
+        "--filter=open=true",
+        "--quiet",
+        `--billing-project=${projectId}`,
+        "--format=json(name,displayName,open)",
+      ]);
+      if (code === 0) {
+        return parseAccounts(stdout);
+      }
+    } catch {
+      // fallback failed
+    }
+  }
+
+  return [];
 }
 
 export async function linkBilling(
@@ -538,17 +565,53 @@ export async function linkBilling(
   exec: ExecFn = defaultExecFn
 ): Promise<void> {
   const cleanId = billingAccount.replace(/^billingAccounts\//, "");
-  const { stderr, code } = await exec("gcloud", [
-    "billing",
-    "projects",
-    "link",
-    projectId,
-    `--billing-account=${cleanId}`,
-    `--billing-project=${projectId}`,
-    "--quiet",
-  ]);
-  if (code !== 0) {
-    throw new Error(`Failed to link billing account '${cleanId}' to project '${projectId}': ${stderr}`);
+  let res: { stdout: string; stderr: string; code: number };
+
+  try {
+    res = await exec("gcloud", [
+      "billing",
+      "projects",
+      "link",
+      projectId,
+      `--billing-account=${cleanId}`,
+      `--billing-project=${projectId}`,
+      "--quiet",
+    ]);
+  } catch (err: any) {
+    const errMsg = err?.message || String(err);
+    if (/USER_PROJECT_DENIED|SERVICE_DISABLED/i.test(errMsg)) {
+      res = await exec("gcloud", [
+        "billing",
+        "projects",
+        "link",
+        projectId,
+        `--billing-account=${cleanId}`,
+        "--quiet",
+      ]);
+      if (res.code !== 0) {
+        throw new Error(`Failed to link billing account '${cleanId}' to project '${projectId}': ${res.stderr}`);
+      }
+      return;
+    }
+    throw err;
+  }
+
+  if (res.code !== 0) {
+    const errorText = `${res.stderr || ""} ${res.stdout || ""}`;
+    if (/USER_PROJECT_DENIED|SERVICE_DISABLED/i.test(errorText)) {
+      res = await exec("gcloud", [
+        "billing",
+        "projects",
+        "link",
+        projectId,
+        `--billing-account=${cleanId}`,
+        "--quiet",
+      ]);
+    }
+  }
+
+  if (res.code !== 0) {
+    throw new Error(`Failed to link billing account '${cleanId}' to project '${projectId}': ${res.stderr}`);
   }
 }
 

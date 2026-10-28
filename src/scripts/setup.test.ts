@@ -316,7 +316,7 @@ describe("setup CLI - GCP and gcloud operations", () => {
     expect(await checkBilling("bad-proj", throwingExec)).toEqual({ enabled: false });
   });
 
-  it("listBillingAccounts: supports optional projectId and passes --quiet and --billing-project", async () => {
+  it("listBillingAccounts: queries account-level billing accounts cleanly without --billing-project", async () => {
     const listExecWithoutProject: ExecFn = vi.fn().mockResolvedValue({
       stdout: JSON.stringify([
         { name: "billingAccounts/012345-ABCDEF-678901", displayName: "Primary Billing", open: true },
@@ -328,6 +328,7 @@ describe("setup CLI - GCP and gcloud operations", () => {
     expect(accounts1).toEqual([
       { id: "012345-ABCDEF-678901", displayName: "Primary Billing" },
     ]);
+    expect(listExecWithoutProject).toHaveBeenCalledTimes(1);
     expect(listExecWithoutProject).toHaveBeenCalledWith("gcloud", [
       "billing",
       "accounts",
@@ -348,20 +349,75 @@ describe("setup CLI - GCP and gcloud operations", () => {
     expect(accounts2).toEqual([
       { id: "999999-AAAAAA-111111", displayName: "Org Billing" },
     ]);
+    expect(listExecWithProject).toHaveBeenCalledTimes(1);
     expect(listExecWithProject).toHaveBeenCalledWith("gcloud", [
       "billing",
       "accounts",
       "list",
       "--filter=open=true",
       "--quiet",
-      "--billing-project=my-target-proj",
       "--format=json(name,displayName,open)",
     ]);
   });
 
-  it("linkBilling: passes --billing-project and --quiet and links billing account", async () => {
+  it("listBillingAccounts: retries with --billing-project when first query fails and projectId is provided", async () => {
+    let callCount = 0;
+    const mockExec: ExecFn = vi.fn().mockImplementation(async (cmd, args) => {
+      callCount++;
+      if (callCount === 1) {
+        return {
+          stdout: "",
+          stderr: "ERROR: (gcloud.billing.accounts.list) Cloud Billing API has not been used before or it is disabled.",
+          code: 1,
+        };
+      }
+      return {
+        stdout: JSON.stringify([
+          { name: "billingAccounts/123456-ABCDEF-789012", displayName: "Fallback Billing", open: true },
+        ]),
+        stderr: "",
+        code: 0,
+      };
+    });
+
+    const accounts = await listBillingAccounts(mockExec, "fallback-proj");
+    expect(accounts).toEqual([
+      { id: "123456-ABCDEF-789012", displayName: "Fallback Billing" },
+    ]);
+    expect(mockExec).toHaveBeenCalledTimes(2);
+    expect(mockExec).toHaveBeenNthCalledWith(1, "gcloud", [
+      "billing",
+      "accounts",
+      "list",
+      "--filter=open=true",
+      "--quiet",
+      "--format=json(name,displayName,open)",
+    ]);
+    expect(mockExec).toHaveBeenNthCalledWith(2, "gcloud", [
+      "billing",
+      "accounts",
+      "list",
+      "--filter=open=true",
+      "--quiet",
+      "--billing-project=fallback-proj",
+      "--format=json(name,displayName,open)",
+    ]);
+  });
+
+  it("listBillingAccounts: returns empty array when query fails and no projectId provided or both fail", async () => {
+    const failExec: ExecFn = vi.fn().mockResolvedValue({ stdout: "", stderr: "failed", code: 1 });
+    expect(await listBillingAccounts(failExec)).toEqual([]);
+    expect(failExec).toHaveBeenCalledTimes(1);
+
+    const failBothExec: ExecFn = vi.fn().mockResolvedValue({ stdout: "", stderr: "failed", code: 1 });
+    expect(await listBillingAccounts(failBothExec, "p1")).toEqual([]);
+    expect(failBothExec).toHaveBeenCalledTimes(2);
+  });
+
+  it("linkBilling: passes --billing-project and --quiet and links billing account directly", async () => {
     const linkExec: ExecFn = vi.fn().mockResolvedValue({ stdout: "", stderr: "", code: 0 });
     await linkBilling("my-proj", "billingAccounts/012345-ABCDEF-678901", linkExec);
+    expect(linkExec).toHaveBeenCalledTimes(1);
     expect(linkExec).toHaveBeenCalledWith("gcloud", [
       "billing",
       "projects",
@@ -373,15 +429,93 @@ describe("setup CLI - GCP and gcloud operations", () => {
     ]);
   });
 
-  it("linkBilling: throws descriptive error on failure", async () => {
+  it("linkBilling: retries without --billing-project when initial attempt fails with SERVICE_DISABLED", async () => {
+    let callCount = 0;
+    const executedArgs: string[][] = [];
+    const linkExec: ExecFn = vi.fn().mockImplementation(async (cmd, args) => {
+      callCount++;
+      executedArgs.push(args);
+      if (callCount === 1) {
+        return {
+          stdout: "",
+          stderr: "ERROR: (gcloud.billing.projects.link) Cloud Billing API has not been used in project my-new-proj before or it is disabled (SERVICE_DISABLED).",
+          code: 1,
+        };
+      }
+      return { stdout: "billingAccountName: billingAccounts/012345-ABCDEF-678901\nbillingEnabled: true", stderr: "", code: 0 };
+    });
+
+    await linkBilling("my-new-proj", "012345-ABCDEF-678901", linkExec);
+    expect(linkExec).toHaveBeenCalledTimes(2);
+    expect(executedArgs[0]).toEqual([
+      "billing",
+      "projects",
+      "link",
+      "my-new-proj",
+      "--billing-account=012345-ABCDEF-678901",
+      "--billing-project=my-new-proj",
+      "--quiet",
+    ]);
+    expect(executedArgs[1]).toEqual([
+      "billing",
+      "projects",
+      "link",
+      "my-new-proj",
+      "--billing-account=012345-ABCDEF-678901",
+      "--quiet",
+    ]);
+  });
+
+  it("linkBilling: retries without --billing-project when initial attempt fails with USER_PROJECT_DENIED", async () => {
+    let callCount = 0;
+    const executedArgs: string[][] = [];
+    const linkExec: ExecFn = vi.fn().mockImplementation(async (cmd, args) => {
+      callCount++;
+      executedArgs.push(args);
+      if (callCount === 1) {
+        return {
+          stdout: "",
+          stderr: "ERROR: (gcloud.billing.projects.link) User lacks permission or project cannot be used for quota (USER_PROJECT_DENIED).",
+          code: 1,
+        };
+      }
+      return { stdout: "", stderr: "", code: 0 };
+    });
+
+    await linkBilling("my-denied-proj", "012345-ABCDEF-678901", linkExec);
+    expect(linkExec).toHaveBeenCalledTimes(2);
+    expect(executedArgs[1]).toEqual([
+      "billing",
+      "projects",
+      "link",
+      "my-denied-proj",
+      "--billing-account=012345-ABCDEF-678901",
+      "--quiet",
+    ]);
+  });
+
+  it("linkBilling: throws immediately when error is not SERVICE_DISABLED or USER_PROJECT_DENIED", async () => {
     const linkExec: ExecFn = vi.fn().mockResolvedValue({
       stdout: "",
-      stderr: "ERROR: (gcloud.billing.projects.link) Cloud Billing API has not been used in project my-proj before or it is disabled.",
+      stderr: "ERROR: (gcloud.billing.projects.link) User lacks permission 'billing.resourceAssociations.create' on account [012345-ABCDEF-678901].",
       code: 1,
     });
     await expect(
       linkBilling("my-proj", "billingAccounts/012345-ABCDEF-678901", linkExec)
     ).rejects.toThrow("Failed to link billing account '012345-ABCDEF-678901' to project 'my-proj'");
+    expect(linkExec).toHaveBeenCalledTimes(1);
+  });
+
+  it("linkBilling: throws when fallback without --billing-project also fails", async () => {
+    const linkExec: ExecFn = vi.fn().mockResolvedValue({
+      stdout: "",
+      stderr: "ERROR: SERVICE_DISABLED",
+      code: 1,
+    });
+    await expect(
+      linkBilling("my-proj", "012345-ABCDEF-678901", linkExec)
+    ).rejects.toThrow("Failed to link billing account '012345-ABCDEF-678901' to project 'my-proj'");
+    expect(linkExec).toHaveBeenCalledTimes(2);
   });
 
   it("enableServices & enableApis: enables retail and serviceusage APIs with --quiet", async () => {
@@ -723,6 +857,88 @@ describe("setup CLI - runSetupWizard orchestration", () => {
       "--quiet",
     ]);
     expect(io.successes.some((s) => s.includes("Linked billing account successfully"))).toBe(true);
+  });
+
+  it("automatically discovers available billing accounts and links billing without manual console prompt on a new project", async () => {
+    const io = createMockIO();
+    const executedCommands: Array<{ cmd: string; args: string[] }> = [];
+
+    const mockExec: ExecFn = vi.fn().mockImplementation(async (cmd, args) => {
+      executedCommands.push({ cmd, args });
+      if (args[0] === "--version") return { stdout: "Google Cloud SDK 480.0.0", stderr: "", code: 0 };
+      if (args[0] === "auth" && args[1] === "list") return { stdout: "dev@example.com", stderr: "", code: 0 };
+      if (args[0] === "projects" && args[1] === "describe") return { stdout: JSON.stringify({ projectId: "new-proj", name: "New Project" }), stderr: "", code: 0 };
+      if (args[0] === "config" && args[1] === "set") return { stdout: "", stderr: "", code: 0 };
+      if (args[0] === "billing" && args[1] === "projects" && args[2] === "describe") {
+        return { stdout: JSON.stringify({ billingEnabled: false }), stderr: "", code: 0 };
+      }
+      if (args[0] === "billing" && args[1] === "accounts" && args[2] === "list") {
+        // First query without --billing-project succeeds and returns open billing account
+        return {
+          stdout: JSON.stringify([
+            { name: "billingAccounts/012345-ABCDEF-678901", displayName: "Auto Discovered Billing", open: true },
+          ]),
+          stderr: "",
+          code: 0,
+        };
+      }
+      if (args[0] === "billing" && args[1] === "projects" && args[2] === "link") {
+        if (args.includes("--billing-project=new-proj")) {
+          return {
+            stdout: "",
+            stderr: "ERROR: (gcloud.billing.projects.link) Cloud Billing API has not been used in project new-proj before or it is disabled (SERVICE_DISABLED).",
+            code: 1,
+          };
+        }
+        return { stdout: "", stderr: "", code: 0 };
+      }
+      if (args[0] === "services" && args[1] === "enable") return { stdout: "", stderr: "", code: 0 };
+      if (args[0] === "iam" && args[1] === "service-accounts" && args[2] === "describe") {
+        return { stdout: "", stderr: "", code: 0 };
+      }
+      fs.writeFileSync(keyPath, "{}", "utf-8");
+      return { stdout: "", stderr: "", code: 0 };
+    });
+
+    await runSetupWizard(
+      {
+        projectId: "new-proj",
+        keyPath,
+        envFile,
+        yes: true,
+        skipCatalogVerify: true,
+      },
+      io,
+      mockExec
+    );
+
+    // Verified account-level query was used without --billing-project
+    const listAccountsCall = executedCommands.find(
+      (c) => c.args[0] === "billing" && c.args[1] === "accounts" && c.args[2] === "list"
+    );
+    expect(listAccountsCall).toBeDefined();
+    expect(listAccountsCall?.args.some((a) => a.startsWith("--billing-project="))).toBe(false);
+
+    // Verified initial link attempt failed with SERVICE_DISABLED and fallback succeeded
+    const linkCalls = executedCommands.filter(
+      (c) => c.args[0] === "billing" && c.args[1] === "projects" && c.args[2] === "link"
+    );
+    expect(linkCalls).toHaveLength(2);
+    expect(linkCalls[0].args).toContain("--billing-project=new-proj");
+    expect(linkCalls[1].args).not.toContain("--billing-project=new-proj");
+    expect(linkCalls[1].args).toEqual([
+      "billing",
+      "projects",
+      "link",
+      "new-proj",
+      "--billing-account=012345-ABCDEF-678901",
+      "--quiet",
+    ]);
+
+    expect(io.logs.some((l) => l.includes("Auto-selecting open billing account: Auto Discovered Billing"))).toBe(true);
+    expect(io.successes.some((s) => s.includes("Linked billing account successfully"))).toBe(true);
+    // Did NOT fall back to manual console prompt
+    expect(io.warns.some((w) => w.includes("Please link billing in the Google Cloud Console"))).toBe(false);
   });
 
   it("simulates commands in dry-run mode without modifying resources", async () => {
