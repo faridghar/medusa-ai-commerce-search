@@ -10,6 +10,7 @@ This package provides enterprise AI-powered search, product recommendations, rea
 
 - [Features](#features)
 - [Installation](#installation)
+- [Automated Onboarding (1-Command GCP Setup)](#automated-onboarding-1-command-gcp-setup)
 - [Configuration](#configuration)
   - [Google Cloud Retail API Credentials](#google-cloud-retail-api-credentials)
   - [medusa-config.ts](#medusa-configts)
@@ -56,15 +57,84 @@ npm install medusa-ai-commerce-search-client
 
 ---
 
+## Automated Onboarding (1-Command GCP Setup)
+
+[![Open in Cloud Shell](https://gstatic.com/cloudssh/images/open-btn.svg)](https://shell.cloud.google.com/cloudshell/open?cloudshell_git_repo=https://github.com/faridghar/medusa-ai-commerce-search.git)
+
+You can provision and configure all required Google Cloud Retail API resources with a single automated CLI setup wizard:
+
+```bash
+npx medusa-ai-commerce-search setup
+```
+
+### What the Setup Wizard Automates:
+1. **Google Cloud Authentication**: Detects your active `gcloud` account or guides you through logging in with `gcloud auth login`.
+2. **Project Selection / Creation**: Selects an existing Google Cloud project from your account or provisions a new one.
+3. **Billing Verification & Linkage**: Inspects project billing status and links an active Google Cloud Billing account (`gcloud billing projects link`).
+4. **API Enablement**: Automatically enables `retail.googleapis.com` and `serviceusage.googleapis.com`.
+5. **Dedicated Service Account**: Creates a dedicated service account `medusa-retail-search` and grants it `roles/retail.admin`.
+6. **Credential Export & Security**: Exports the service account key JSON to `./gcp-retail-key.json` with strict file permissions (`0600`) and automatically adds it to `.gitignore`.
+7. **Environment Configuration**: Safely appends or updates required variables in your `.env`:
+   - `GCP_RETAIL_PROJECT_ID`: Your target Google Cloud project ID.
+   - `GCP_RETAIL_KEY_PATH`: Path to your exported credentials key JSON.
+8. **Catalog Verification & Initialization**: Verifies and initializes the default catalog branch (`branches/0`) in Google Cloud Retail API so search, recommendations, and sync endpoints are immediately ready to serve queries.
+
+### Zero-Install via Google Cloud Shell
+Click the **Open in Cloud Shell** button above to launch an interactive cloud environment directly in your browser. Google Cloud Shell provides a browser-based terminal with Node.js and `gcloud` pre-installed and pre-authenticated to your Google account. In the Cloud Shell terminal, simply run:
+
+```bash
+npx medusa-ai-commerce-search setup
+```
+
+### Non-Interactive & CI/CD Provisioning
+To automate setup inside CI/CD pipelines, Docker environments, or scripted developer bootstrapping, pass non-interactive flags:
+
+```bash
+npx medusa-ai-commerce-search setup \
+  --project-id my-ecommerce-project \
+  --billing-account 012345-6789AB-CDEF01 \
+  --key-path ./gcp-retail-key.json \
+  --yes
+```
+
+#### CLI Options & Flags:
+| Option | Alias | Default | Description |
+|---|---|---|---|
+| `--project-id <id>` | `-p` | Prompted | Target Google Cloud Project ID (creates if non-existent) |
+| `--billing-account <id>` | `-b` | Prompted | Billing account ID to link to the project |
+| `--key-path <path>` | `-k` | `./gcp-retail-key.json` | Destination path for the service account key JSON |
+| `--env-file <path>` | | `./.env` | Destination `.env` file to update |
+| `--service-account <name>` | `-s` | `medusa-retail-search` | Dedicated service account name |
+| `--location <loc>` | `-l` | `global` | Google Cloud Retail API location |
+| `--catalog-id <id>` | | `default_catalog` | Catalog ID |
+| `--branch-id <id>` | | `0` | Branch ID |
+| `--yes` | `-y` | `false` | Non-interactive mode (auto-accept prompts and defaults) |
+| `--dry-run` | | `false` | Simulate provisioning actions without altering GCP resources |
+| `--skip-catalog-verify` | | `false` | Skip Retail API catalog branch verification |
+| `--help` | `-h` | | Show usage help |
+
+---
+
 ## Configuration
 
 ### Google Cloud Retail API Credentials
 
 Ensure you have a Google Cloud Project with the **Retail API** (or Vertex AI Search for Retail) enabled.
 You can authenticate via:
-1. **Application Default Credentials (ADC)**: When running in Google Cloud or with `GOOGLE_APPLICATION_CREDENTIALS` configured, `projectId` and `quotaProjectId` are automatically forwarded to Retail API clients.
-2. **Service Account Key File**: Specify `keyFilename: "/path/to/keyfile.json"`.
-3. **Explicit Credentials Object**: Pass `{ client_email: "...", private_key: "..." }`.
+1. **Automated Setup (Recommended)**: Run `npx medusa-ai-commerce-search setup` as described above to automate credentials and project setup.
+2. **Application Default Credentials (ADC)**: When running in Google Cloud or with `GOOGLE_APPLICATION_CREDENTIALS` configured, `projectId` and `quotaProjectId` are automatically forwarded to Retail API clients.
+3. **Service Account Key File**: Specify `keyFilename: process.env.GCP_RETAIL_KEY_PATH || "./gcp-retail-key.json"`.
+4. **Explicit Credentials Object**: Pass `{ client_email: "...", private_key: "..." }`.
+
+#### Manual GCP Console Configuration Reference
+If you prefer configuring resources manually in the Google Cloud Console rather than running the CLI wizard:
+1. Open the [Google Cloud Console](https://console.cloud.google.com/).
+2. Create or select a Google Cloud project and ensure billing is enabled.
+3. Enable the **Retail API** under **APIs & Services > Library**.
+4. Navigate to **IAM & Admin > Service Accounts**, create a service account named `medusa-retail-search`, and assign the `Retail Admin` (`roles/retail.admin`) role.
+5. Create and download a JSON key for the service account.
+6. Save the key file to your Medusa project root as `gcp-retail-key.json` (ensure it is added to `.gitignore`).
+7. Add `GCP_RETAIL_PROJECT_ID` and `GCP_RETAIL_KEY_PATH` to your `.env` file.
 
 ### medusa-config.ts
 
@@ -86,7 +156,7 @@ export default defineConfig({
             resolve: "medusa-ai-commerce-search",
             id: "google-ai-search",
             options: {
-              projectId: process.env.GOOGLE_CLOUD_PROJECT_ID || "my-gcp-project",
+              projectId: process.env.GCP_RETAIL_PROJECT_ID || process.env.GOOGLE_CLOUD_PROJECT_ID || "my-gcp-project",
               location: process.env.MEDUSA_AI_LOCATION || "global",
               catalogId: process.env.GOOGLE_CLOUD_CATALOG_ID || "default_catalog",
               branchId: process.env.GOOGLE_CLOUD_BRANCH_ID || "0",
@@ -95,8 +165,7 @@ export default defineConfig({
                 recommendations: "frequently_bought_together",
                 "similar-items": "similar_items",
               },
-              // Optional credentials (or rely on Application Default Credentials):
-              // keyFilename: process.env.GOOGLE_APPLICATION_CREDENTIALS,
+              keyFilename: process.env.GCP_RETAIL_KEY_PATH || process.env.GOOGLE_APPLICATION_CREDENTIALS,
               updateDebounceMs: 1000,
             },
           },

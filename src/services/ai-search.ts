@@ -116,14 +116,22 @@ export default class AiSearchService {
     this.options_ = options;
     this.query_ = cradle.query;
     const clientOptions: any = {};
-    if (options?.projectId) {
-      clientOptions.projectId = options.projectId;
-      clientOptions.quotaProjectId = options.projectId;
+    const effectiveProjectId = options?.projectId || process.env.GCP_RETAIL_PROJECT_ID || process.env.GOOGLE_CLOUD_PROJECT_ID;
+    if (effectiveProjectId) {
+      clientOptions.projectId = effectiveProjectId;
+      clientOptions.quotaProjectId = effectiveProjectId;
+      if (!this.options_.projectId) {
+        this.options_.projectId = effectiveProjectId;
+      }
     }
+    const effectiveKeyFilename = options?.keyFilename || process.env.GCP_RETAIL_KEY_PATH || process.env.GOOGLE_APPLICATION_CREDENTIALS;
     if (options?.credentials) {
       clientOptions.credentials = options.credentials;
-    } else if (options?.keyFilename) {
-      clientOptions.keyFilename = options.keyFilename;
+    } else if (effectiveKeyFilename) {
+      clientOptions.keyFilename = effectiveKeyFilename;
+      if (!this.options_.keyFilename) {
+        this.options_.keyFilename = effectiveKeyFilename;
+      }
     }
     if (options?.apiEndpoint) {
       clientOptions.apiEndpoint = options.apiEndpoint;

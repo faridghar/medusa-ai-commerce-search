@@ -43,13 +43,13 @@ export function resolveAiRecommendationsService(scopeOrContainer: any): AiRecomm
       const searchOptions = typeof searchService?.getOptions === "function" ? searchService.getOptions() : undefined;
       if (searchOptions && typeof searchOptions === "object") {
         const fullOptions: AiSearchModuleOptions = {
-          projectId: searchOptions.projectId || process.env.GOOGLE_CLOUD_PROJECT_ID || "demo-project",
+          projectId: searchOptions.projectId || process.env.GCP_RETAIL_PROJECT_ID || process.env.GOOGLE_CLOUD_PROJECT_ID || "demo-project",
           location: searchOptions.location || process.env.MEDUSA_AI_LOCATION || "global",
           catalogId: searchOptions.catalogId || process.env.GOOGLE_CLOUD_CATALOG_ID || "default_catalog",
           branchId: searchOptions.branchId || process.env.GOOGLE_CLOUD_BRANCH_ID || "0",
           servingConfigs: searchOptions.servingConfigs,
           credentials: searchOptions.credentials,
-          keyFilename: searchOptions.keyFilename || process.env.GOOGLE_APPLICATION_CREDENTIALS,
+          keyFilename: searchOptions.keyFilename || process.env.GCP_RETAIL_KEY_PATH || process.env.GOOGLE_APPLICATION_CREDENTIALS,
           apiEndpoint: searchOptions.apiEndpoint,
         };
         return getCachedRecommendationsService(fullOptions);
@@ -60,11 +60,11 @@ export function resolveAiRecommendationsService(scopeOrContainer: any): AiRecomm
   }
 
   const defaultOptions: AiSearchModuleOptions = {
-    projectId: process.env.GOOGLE_CLOUD_PROJECT_ID || "demo-project",
+    projectId: process.env.GCP_RETAIL_PROJECT_ID || process.env.GOOGLE_CLOUD_PROJECT_ID || "demo-project",
     location: process.env.MEDUSA_AI_LOCATION || "global",
     catalogId: process.env.GOOGLE_CLOUD_CATALOG_ID || "default_catalog",
     branchId: process.env.GOOGLE_CLOUD_BRANCH_ID || "0",
-    keyFilename: process.env.GOOGLE_APPLICATION_CREDENTIALS,
+    keyFilename: process.env.GCP_RETAIL_KEY_PATH || process.env.GOOGLE_APPLICATION_CREDENTIALS,
   };
   return getCachedRecommendationsService(defaultOptions);
 }
