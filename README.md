@@ -72,7 +72,7 @@ npx medusa-ai-commerce-search setup
 2. **Project Selection / Creation**: Selects an existing Google Cloud project from your account or provisions a new one with smart auto-generated unique project IDs and conflict retry handling.
 3. **Billing Verification & Linkage**: Inspects project billing status and links an active Google Cloud Billing account (`gcloud billing projects link`).
 4. **API Enablement**: Automatically enables `retail.googleapis.com` and `serviceusage.googleapis.com`.
-5. **Dedicated Service Account**: Creates a dedicated service account `medusa-retail-search` and grants it `roles/retail.admin`.
+5. **Dedicated Service Account**: Creates a dedicated service account `medusa-retail-search` and grants it `roles/retail.admin`, with automated retries and exponential backoff to handle Google Cloud IAM eventual consistency and replication delays.
 6. **Credential Export & Security**: Exports the service account key JSON to `./gcp-retail-key.json` with strict file permissions (`0600`) and automatically adds it to `.gitignore`.
 7. **Environment Configuration**: Safely appends or updates required variables in your `.env`:
    - `GCP_RETAIL_PROJECT_ID`: Your target Google Cloud project ID.

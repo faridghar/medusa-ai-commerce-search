@@ -674,29 +674,86 @@ export async function createServiceAccount(
   return { email: `${name}@${projectId}.iam.gserviceaccount.com` };
 }
 
+export interface IamRetryOptions {
+  maxAttempts?: number;
+  maxRetries?: number;
+  delayMs?: number;
+  backoffFactor?: number;
+  sleepFn?: (ms: number) => Promise<void>;
+  onRetry?: (attempt: number, delayMs: number, error: string) => void;
+}
+
+export function isPropagationError(err?: string | null): boolean {
+  return Boolean(err && /does not exist|INVALID_ARGUMENT|not found|not_found/i.test(err));
+}
+
 export async function bindServiceAccountRole(
   projectId: string,
   email: string,
   role: string = "roles/retail.admin",
-  exec: ExecFn = defaultExecFn
+  exec: ExecFn = defaultExecFn,
+  retryOptions?: IamRetryOptions
 ): Promise<void> {
-  const { stderr, code } = await exec("gcloud", [
-    "projects",
-    "add-iam-policy-binding",
-    projectId,
-    `--member=serviceAccount:${email}`,
-    `--role=${role}`,
-  ]);
-  if (code !== 0) {
-    throw new Error(`Failed to bind role '${role}' to '${email}': ${stderr}`);
+  const maxAttempts = retryOptions?.maxAttempts ?? retryOptions?.maxRetries ?? 6;
+  const initialDelay = retryOptions?.delayMs ?? 2000;
+  const backoffFactor = retryOptions?.backoffFactor ?? 1.5;
+  const sleep = retryOptions?.sleepFn ?? ((ms: number) => new Promise((resolve) => setTimeout(resolve, ms)));
+
+  let lastStderr = "";
+  let currentDelay = initialDelay;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    let res: { stdout: string; stderr: string; code: number };
+    try {
+      res = await exec("gcloud", [
+        "projects",
+        "add-iam-policy-binding",
+        projectId,
+        `--member=serviceAccount:${email}`,
+        `--role=${role}`,
+        "--quiet",
+      ]);
+    } catch (err: any) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      lastStderr = errMsg;
+      const isProp = isPropagationError(errMsg);
+      if (!isProp || attempt >= maxAttempts) {
+        throw new Error(`Failed to bind role '${role}' to '${email}': ${errMsg}`);
+      }
+      retryOptions?.onRetry?.(attempt, currentDelay, errMsg);
+      if (currentDelay > 0) {
+        await sleep(currentDelay);
+      }
+      currentDelay = Math.round(currentDelay * backoffFactor);
+      continue;
+    }
+
+    if (res.code === 0) {
+      return;
+    }
+
+    lastStderr = res.stderr || res.stdout || "";
+    const isProp = isPropagationError(lastStderr);
+    if (!isProp || attempt >= maxAttempts) {
+      throw new Error(`Failed to bind role '${role}' to '${email}': ${res.stderr}`);
+    }
+
+    retryOptions?.onRetry?.(attempt, currentDelay, lastStderr);
+    if (currentDelay > 0) {
+      await sleep(currentDelay);
+    }
+    currentDelay = Math.round(currentDelay * backoffFactor);
   }
+
+  throw new Error(`Failed to bind role '${role}' to '${email}': ${lastStderr}`);
 }
 
 export async function createServiceAccountKey(
   projectId: string,
   email: string,
   keyPath: string,
-  exec: ExecFn = defaultExecFn
+  exec: ExecFn = defaultExecFn,
+  retryOptions?: IamRetryOptions
 ): Promise<void> {
   const resolvedPath = path.resolve(process.cwd(), keyPath);
   const dir = path.dirname(resolvedPath);
@@ -704,24 +761,65 @@ export async function createServiceAccountKey(
     fs.mkdirSync(dir, { recursive: true });
   }
 
-  const { stderr, code } = await exec("gcloud", [
-    "iam",
-    "service-accounts",
-    "keys",
-    "create",
-    resolvedPath,
-    `--iam-account=${email}`,
-    `--project=${projectId}`,
-  ]);
-  if (code !== 0) {
-    throw new Error(`Failed to create service account key for '${email}': ${stderr}`);
+  const maxAttempts = retryOptions?.maxAttempts ?? retryOptions?.maxRetries ?? 6;
+  const initialDelay = retryOptions?.delayMs ?? 2000;
+  const backoffFactor = retryOptions?.backoffFactor ?? 1.5;
+  const sleep = retryOptions?.sleepFn ?? ((ms: number) => new Promise((resolve) => setTimeout(resolve, ms)));
+
+  let lastStderr = "";
+  let currentDelay = initialDelay;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    let res: { stdout: string; stderr: string; code: number };
+    try {
+      res = await exec("gcloud", [
+        "iam",
+        "service-accounts",
+        "keys",
+        "create",
+        resolvedPath,
+        `--iam-account=${email}`,
+        `--project=${projectId}`,
+        "--quiet",
+      ]);
+    } catch (err: any) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      lastStderr = errMsg;
+      const isProp = isPropagationError(errMsg);
+      if (!isProp || attempt >= maxAttempts) {
+        throw new Error(`Failed to create service account key for '${email}': ${errMsg}`);
+      }
+      retryOptions?.onRetry?.(attempt, currentDelay, errMsg);
+      if (currentDelay > 0) {
+        await sleep(currentDelay);
+      }
+      currentDelay = Math.round(currentDelay * backoffFactor);
+      continue;
+    }
+
+    if (res.code === 0) {
+      try {
+        fs.chmodSync(resolvedPath, 0o600);
+      } catch {
+        // ignore on windows
+      }
+      return;
+    }
+
+    lastStderr = res.stderr || res.stdout || "";
+    const isProp = isPropagationError(lastStderr);
+    if (!isProp || attempt >= maxAttempts) {
+      throw new Error(`Failed to create service account key for '${email}': ${res.stderr}`);
+    }
+
+    retryOptions?.onRetry?.(attempt, currentDelay, lastStderr);
+    if (currentDelay > 0) {
+      await sleep(currentDelay);
+    }
+    currentDelay = Math.round(currentDelay * backoffFactor);
   }
 
-  try {
-    fs.chmodSync(resolvedPath, 0o600);
-  } catch {
-    // ignore on windows
-  }
+  throw new Error(`Failed to create service account key for '${email}': ${lastStderr}`);
 }
 
 export function updateEnvContent(
@@ -1100,7 +1198,13 @@ export async function runSetupWizard(
 
   io.log(`Granting roles/retail.admin to ${saEmail}...`);
   if (!options.dryRun) {
-    await bindServiceAccountRole(projectId, saEmail, "roles/retail.admin", exec);
+    await bindServiceAccountRole(projectId, saEmail, "roles/retail.admin", exec, {
+      onRetry: (attempt, delayMs) => {
+        io.warn(
+          `Service account propagation delay detected. Retrying role binding (attempt ${attempt + 1})...`
+        );
+      },
+    });
   }
   io.success(`✔ Granted roles/retail.admin to ${saEmail}.`);
 
@@ -1124,7 +1228,13 @@ export async function runSetupWizard(
   if (generateKey) {
     io.log(`Exporting service account key JSON to '${keyPath}'...`);
     if (!options.dryRun) {
-      await createServiceAccountKey(projectId, saEmail, resolvedKeyPath, exec);
+      await createServiceAccountKey(projectId, saEmail, resolvedKeyPath, exec, {
+        onRetry: (attempt, delayMs) => {
+          io.warn(
+            `Service account propagation delay detected. Retrying key creation (attempt ${attempt + 1})...`
+          );
+        },
+      });
     }
     io.success(`✔ Service account key exported to ${keyPath} (mode 0600).`);
   }
