@@ -69,7 +69,7 @@ npx medusa-ai-commerce-search setup
 
 ### What the Setup Wizard Automates:
 1. **Google Cloud Authentication**: Detects your active `gcloud` account or guides you through logging in with `gcloud auth login`.
-2. **Project Selection / Creation**: Selects an existing Google Cloud project from your account or provisions a new one.
+2. **Project Selection / Creation**: Selects an existing Google Cloud project from your account or provisions a new one with smart auto-generated unique project IDs and conflict retry handling.
 3. **Billing Verification & Linkage**: Inspects project billing status and links an active Google Cloud Billing account (`gcloud billing projects link`).
 4. **API Enablement**: Automatically enables `retail.googleapis.com` and `serviceusage.googleapis.com`.
 5. **Dedicated Service Account**: Creates a dedicated service account `medusa-retail-search` and grants it `roles/retail.admin`.
