@@ -911,6 +911,46 @@ export async function updateGitignore(
   return true;
 }
 
+export class RetailTermsNotAcceptedError extends Error {
+  public readonly projectId: string;
+  public readonly activationUrl: string;
+  public readonly projectUrl: string;
+
+  constructor(projectId: string, message?: string) {
+    const activationUrl = `https://console.cloud.google.com/ai/retail/start?project=${projectId}`;
+    super(
+      message ||
+        `Google Cloud Retail Data Use Terms have not been accepted for project '${projectId}'. Please visit ${activationUrl} to accept the terms.`
+    );
+    this.name = "RetailTermsNotAcceptedError";
+    this.projectId = projectId;
+    this.activationUrl = activationUrl;
+    this.projectUrl = activationUrl;
+    Object.setPrototypeOf(this, RetailTermsNotAcceptedError.prototype);
+  }
+}
+
+export function isRetailTermsNotAcceptedError(err: any): boolean {
+  if (!err) return false;
+  if (err instanceof RetailTermsNotAcceptedError || err?.name === "RetailTermsNotAcceptedError") {
+    return true;
+  }
+  const code = err.code ?? err.status;
+  if (code === 9 || code === "9" || code === "FAILED_PRECONDITION") {
+    return true;
+  }
+  const message = String(err.message || err.details || err || "");
+  if (
+    /retail\s+data\s+use\s+terms/i.test(message) ||
+    /doesn't\s+have\s+cloud\s+retail\s+enabled/i.test(message) ||
+    /cloud\s+retail\s+is\s+not\s+enabled/i.test(message) ||
+    /failed_precondition/i.test(message)
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export async function verifyCatalogBranch(
   options: {
     projectId: string;
@@ -930,19 +970,24 @@ export async function verifyCatalogBranch(
   const resolvedKey = options.keyFilename ? path.resolve(process.cwd(), options.keyFilename) : undefined;
 
   const client =
-    clientOverride ||
-    new CatalogServiceClient({
-      projectId: options.projectId,
-      keyFilename: resolvedKey,
-      apiEndpoint: location !== "global" ? `${location}-retail.googleapis.com` : undefined,
-    });
+    typeof clientOverride === "function"
+      ? clientOverride()
+      : (clientOverride ||
+        new CatalogServiceClient({
+          projectId: options.projectId,
+          keyFilename: resolvedKey,
+          apiEndpoint: location !== "global" ? `${location}-retail.googleapis.com` : undefined,
+        }));
 
   try {
     let currentBranch: string | null = null;
     try {
       const [res] = await client.getDefaultBranch({ catalog: catalogPath });
       currentBranch = res?.branch || null;
-    } catch {
+    } catch (err: any) {
+      if (isRetailTermsNotAcceptedError(err)) {
+        throw new RetailTermsNotAcceptedError(options.projectId, err.message);
+      }
       // Catalog or default branch not yet initialized
     }
 
@@ -954,11 +999,18 @@ export async function verifyCatalogBranch(
       };
     }
 
-    await client.setDefaultBranch({
-      catalog: catalogPath,
-      branchId: branchPath,
-      note: "Initialized by medusa-ai-commerce-search setup wizard",
-    });
+    try {
+      await client.setDefaultBranch({
+        catalog: catalogPath,
+        branchId: branchPath,
+        note: "Initialized by medusa-ai-commerce-search setup wizard",
+      });
+    } catch (err: any) {
+      if (isRetailTermsNotAcceptedError(err)) {
+        throw new RetailTermsNotAcceptedError(options.projectId, err.message);
+      }
+      throw err;
+    }
 
     return {
       catalog: catalogPath,
@@ -1284,6 +1336,10 @@ export async function runSetupWizard(
   }
 
   // 9. Catalog Verification
+  let catalogBranchVerified = false;
+  let retailTermsPending = false;
+  const retailActivationUrl = `https://console.cloud.google.com/ai/retail/start?project=${projectId}`;
+
   if (!options.skipCatalogVerify && !options.dryRun) {
     io.log(`Verifying Google Cloud Retail catalog and default branch...`);
     try {
@@ -1300,10 +1356,66 @@ export async function runSetupWizard(
       io.success(
         `✔ Catalog branch (${result.branch}) ${result.status === "verified" ? "verified" : "initialized"}.`
       );
+      catalogBranchVerified = true;
     } catch (err: any) {
-      io.warn(
-        `Catalog branch check note: ${err.message || err}. (Retail API may take a few minutes to fully propagate in GCP)`
-      );
+      if (isRetailTermsNotAcceptedError(err)) {
+        retailTermsPending = true;
+        io.warn(
+          `\n⚠️  Google Cloud Retail requires a one-time acceptance of the Retail Data Use Terms in the Google Cloud Console.\n` +
+          `Please visit the following URL to accept the terms and activate Cloud Retail:\n` +
+          `👉 ${retailActivationUrl}\n`
+        );
+
+        if (!options.yes && !options.dryRun) {
+          while (retailTermsPending) {
+            const answer = await io.prompt("Press Enter after accepting the terms in the console to verify...");
+            const trimmed = answer.trim().toLowerCase();
+            if (trimmed === "s" || trimmed === "skip" || trimmed === "n" || trimmed === "no" || trimmed === "q") {
+              io.warn(
+                `⚠️  Skipped Retail Data Use Terms verification. You must accept the terms before using Google Cloud Retail:\n   ${retailActivationUrl}`
+              );
+              break;
+            }
+
+            io.log(`Re-verifying Google Cloud Retail catalog and default branch...`);
+            try {
+              await verifyCatalogBranch(
+                {
+                  projectId,
+                  location: options.location,
+                  catalogId: options.catalogId,
+                  branchId: options.branchId,
+                  keyFilename: resolvedKeyPath,
+                },
+                catalogClientOverride
+              );
+              io.success(`✔ Retail Data Use Terms verified and catalog branch active.`);
+              retailTermsPending = false;
+              catalogBranchVerified = true;
+              break;
+            } catch (retryErr: any) {
+              if (isRetailTermsNotAcceptedError(retryErr)) {
+                io.warn(
+                  `Retail Data Use Terms are still not accepted. Please visit:\n   ${retailActivationUrl}`
+                );
+              } else {
+                io.warn(
+                  `Catalog branch check note: ${retryErr.message || retryErr}. (Retail API may take a few minutes to fully propagate in GCP)`
+                );
+                break;
+              }
+            }
+          }
+        } else {
+          io.warn(
+            `⚠️  Skipped Retail Data Use Terms verification. You must accept the terms before using Google Cloud Retail:\n   ${retailActivationUrl}`
+          );
+        }
+      } else {
+        io.warn(
+          `Catalog branch check note: ${err.message || err}. (Retail API may take a few minutes to fully propagate in GCP)`
+        );
+      }
     }
   }
 
@@ -1319,12 +1431,19 @@ export async function runSetupWizard(
   io.log(`  • Catalog Branch:       projects/${projectId}/locations/${options.location || "global"}/catalogs/${options.catalogId || "default_catalog"}/branches/${options.branchId || "0"}\n`);
 
   io.log(`Next Steps:`);
-  io.log(`  1. Configure medusa-config.ts with:`);
+  let stepIndex = 1;
+  const showActivationUrlInNextSteps =
+    retailTermsPending || (!catalogBranchVerified && !options.skipCatalogVerify && !options.dryRun);
+  if (showActivationUrlInNextSteps) {
+    io.log(`  ${stepIndex++}. Accept Retail Data Use Terms in the Google Cloud Console:`);
+    io.log(`     ${retailActivationUrl}`);
+  }
+  io.log(`  ${stepIndex++}. Configure medusa-config.ts with:`);
   io.log(`     projectId: process.env.GCP_RETAIL_PROJECT_ID,`);
   io.log(`     keyFilename: process.env.GCP_RETAIL_KEY_PATH,`);
-  io.log(`  2. Ingest existing products into Google Cloud Retail:`);
+  io.log(`  ${stepIndex++}. Ingest existing products into Google Cloud Retail:`);
   io.log(`     npx medusa exec ./node_modules/medusa-ai-commerce-search/dist/scripts/import-catalog.js`);
-  io.log(`  3. Start your Medusa application:`);
+  io.log(`  ${stepIndex++}. Start your Medusa application:`);
   io.log(`     npm run dev\n`);
 }
 
