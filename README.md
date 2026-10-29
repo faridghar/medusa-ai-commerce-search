@@ -77,7 +77,7 @@ npx medusa-ai-commerce-search setup
 7. **Environment Configuration**: Safely appends or updates required variables in your `.env`:
    - `GCP_RETAIL_PROJECT_ID`: Your target Google Cloud project ID.
    - `GCP_RETAIL_KEY_PATH`: Path to your exported credentials key JSON.
-8. **Catalog Verification & Initialization**: Verifies and initializes the default catalog branch (`branches/0`) in Google Cloud Retail API so search, recommendations, and sync endpoints are immediately ready to serve queries.
+8. **Catalog Verification & Terms Activation**: Checks whether the Google Cloud Retail Data Use Terms have been accepted. If unaccepted, displays the direct Cloud Console activation link and prompts to accept them before verifying and initializing the default catalog branch (`branches/0`) so search, recommendations, and sync endpoints are immediately ready to serve queries.
 
 ### Zero-Install via Google Cloud Shell
 Click the **Open in Cloud Shell** button above to launch an interactive cloud environment directly in your browser. Google Cloud Shell provides a browser-based terminal with Node.js and `gcloud` pre-installed and pre-authenticated to your Google account. In the Cloud Shell terminal, simply run:
