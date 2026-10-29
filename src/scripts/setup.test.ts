@@ -29,6 +29,8 @@ import {
   updateEnvFile,
   updateGitignore,
   verifyCatalogBranch,
+  RetailTermsNotAcceptedError,
+  isRetailTermsNotAcceptedError,
   runSetupWizard,
   generateUniqueProjectId,
   createProjectWithRetry,
@@ -644,6 +646,50 @@ GCP_RETAIL_PROJECT_ID=old-project
 });
 
 describe("setup CLI - catalog branch verification", () => {
+  describe("isRetailTermsNotAcceptedError", () => {
+    it("detects RetailTermsNotAcceptedError instances", () => {
+      const err = new RetailTermsNotAcceptedError("proj-123");
+      expect(isRetailTermsNotAcceptedError(err)).toBe(true);
+      expect(err.projectId).toBe("proj-123");
+      expect(err.activationUrl).toBe("https://console.cloud.google.com/ai/retail/start?project=proj-123");
+      expect(err.projectUrl).toBe("https://console.cloud.google.com/ai/retail/start?project=proj-123");
+      expect(err.name).toBe("RetailTermsNotAcceptedError");
+      expect(err.message).toContain("proj-123");
+      expect(err.message).toContain("https://console.cloud.google.com/ai/retail/start?project=proj-123");
+    });
+
+    it("preserves custom message in RetailTermsNotAcceptedError", () => {
+      const err = new RetailTermsNotAcceptedError("proj-abc", "Custom error message");
+      expect(err.message).toBe("Custom error message");
+      expect(err.projectId).toBe("proj-abc");
+      expect(err.activationUrl).toBe("https://console.cloud.google.com/ai/retail/start?project=proj-abc");
+    });
+
+    it("detects FAILED_PRECONDITION by code or status", () => {
+      expect(isRetailTermsNotAcceptedError({ code: 9 })).toBe(true);
+      expect(isRetailTermsNotAcceptedError({ code: "9" })).toBe(true);
+      expect(isRetailTermsNotAcceptedError({ status: 9 })).toBe(true);
+      expect(isRetailTermsNotAcceptedError({ code: "FAILED_PRECONDITION" })).toBe(true);
+    });
+
+    it("detects retail terms messages", () => {
+      expect(isRetailTermsNotAcceptedError(new Error("Retail data use terms have not been accepted"))).toBe(true);
+      expect(isRetailTermsNotAcceptedError(new Error("Your project doesn't have Cloud Retail enabled"))).toBe(true);
+      expect(isRetailTermsNotAcceptedError(new Error("Cloud Retail is not enabled for this project"))).toBe(true);
+      expect(isRetailTermsNotAcceptedError(new Error("9 FAILED_PRECONDITION: Precondition check failed"))).toBe(true);
+      expect(isRetailTermsNotAcceptedError({ details: "Please accept the Retail data use terms in console" })).toBe(true);
+    });
+
+    it("returns false for non-terms errors", () => {
+      expect(isRetailTermsNotAcceptedError(null)).toBe(false);
+      expect(isRetailTermsNotAcceptedError(undefined)).toBe(false);
+      expect(isRetailTermsNotAcceptedError("")).toBe(false);
+      expect(isRetailTermsNotAcceptedError(new Error("Branch not found"))).toBe(false);
+      expect(isRetailTermsNotAcceptedError({ code: 5, message: "Not found" })).toBe(false);
+      expect(isRetailTermsNotAcceptedError({ code: 7, message: "Permission denied" })).toBe(false);
+    });
+  });
+
   it("verifies branch when default branch is already set", async () => {
     const mockClient = {
       getDefaultBranch: vi.fn().mockResolvedValue([
@@ -680,6 +726,77 @@ describe("setup CLI - catalog branch verification", () => {
         branchId: "projects/p/locations/global/catalogs/default_catalog/branches/0",
       })
     );
+  });
+
+  it("throws RetailTermsNotAcceptedError when getDefaultBranch fails with code 9", async () => {
+    const mockClient = {
+      getDefaultBranch: vi.fn().mockRejectedValue({
+        code: 9,
+        message: "9 FAILED_PRECONDITION: Your project doesn't have Cloud Retail enabled.",
+      }),
+      setDefaultBranch: vi.fn(),
+      close: vi.fn(),
+    };
+
+    await expect(
+      verifyCatalogBranch(
+        { projectId: "my-retail-proj", location: "global", catalogId: "default_catalog", branchId: "0" },
+        mockClient
+      )
+    ).rejects.toThrow(RetailTermsNotAcceptedError);
+
+    expect(mockClient.setDefaultBranch).not.toHaveBeenCalled();
+    expect(mockClient.close).toHaveBeenCalled();
+  });
+
+  it("throws RetailTermsNotAcceptedError when getDefaultBranch fails with terms message", async () => {
+    const mockClient = {
+      getDefaultBranch: vi.fn().mockRejectedValue(
+        new Error("Retail data use terms have not been accepted for this project")
+      ),
+      setDefaultBranch: vi.fn(),
+      close: vi.fn(),
+    };
+
+    await expect(
+      verifyCatalogBranch(
+        { projectId: "terms-proj", location: "global", catalogId: "default_catalog", branchId: "0" },
+        mockClient
+      )
+    ).rejects.toThrow(RetailTermsNotAcceptedError);
+  });
+
+  it("throws RetailTermsNotAcceptedError when setDefaultBranch fails with terms error", async () => {
+    const mockClient = {
+      getDefaultBranch: vi.fn().mockRejectedValue(new Error("Branch not found")),
+      setDefaultBranch: vi.fn().mockRejectedValue({
+        code: 9,
+        message: "9 FAILED_PRECONDITION: Retail data use terms must be accepted first",
+      }),
+      close: vi.fn(),
+    };
+
+    await expect(
+      verifyCatalogBranch(
+        { projectId: "terms-proj", location: "global", catalogId: "default_catalog", branchId: "0" },
+        mockClient
+      )
+    ).rejects.toThrow(RetailTermsNotAcceptedError);
+  });
+
+  it("rethrows non-terms errors from setDefaultBranch", async () => {
+    const mockClient = {
+      getDefaultBranch: vi.fn().mockRejectedValue(new Error("Branch not found")),
+      setDefaultBranch: vi.fn().mockRejectedValue(new Error("Network timeout connecting to Retail API")),
+      close: vi.fn(),
+    };
+
+    await expect(
+      verifyCatalogBranch(
+        { projectId: "terms-proj", location: "global", catalogId: "default_catalog", branchId: "0" },
+        mockClient
+      )
+    ).rejects.toThrow("Network timeout connecting to Retail API");
   });
 });
 
@@ -2150,6 +2267,339 @@ describe("setup CLI - IAM propagation retry handling", () => {
       expect(fs.existsSync(keyPath)).toBe(true);
       expect(fs.existsSync(envFile)).toBe(true);
     });
+  });
+});
+
+describe("setup CLI - retail terms detection and interactive verification in runSetupWizard", () => {
+  let tmpDir: string;
+  let envFile: string;
+  let keyPath: string;
+
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "setup-terms-test-"));
+    envFile = path.join(tmpDir, ".env");
+    keyPath = path.join(tmpDir, "gcp-key.json");
+  });
+
+  afterEach(() => {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  const createMockIO = (): SetupIO & { logs: string[]; errors: string[]; warns: string[]; successes: string[] } => {
+    const logs: string[] = [];
+    const errors: string[] = [];
+    const warns: string[] = [];
+    const successes: string[] = [];
+    return {
+      prompt: vi.fn().mockResolvedValue(""),
+      confirm: vi.fn().mockResolvedValue(true),
+      log: (msg: string) => logs.push(msg),
+      error: (msg: string) => errors.push(msg),
+      warn: (msg: string) => warns.push(msg),
+      success: (msg: string) => successes.push(msg),
+      logs,
+      errors,
+      warns,
+      successes,
+    };
+  };
+
+  const createStandardMockExec = (kp: string): ExecFn => {
+    return vi.fn().mockImplementation(async (cmd, args) => {
+      if (args[0] === "--version") return { stdout: "Google Cloud SDK 480.0.0", stderr: "", code: 0 };
+      if (args[0] === "auth" && args[1] === "list") return { stdout: "dev@example.com", stderr: "", code: 0 };
+      if (args[0] === "projects" && args[1] === "describe") {
+        return { stdout: JSON.stringify({ projectId: "test-store", name: "Test Store" }), stderr: "", code: 0 };
+      }
+      if (args[0] === "billing" && args[1] === "projects" && args[2] === "describe") {
+        return {
+          stdout: JSON.stringify({ billingEnabled: true, billingAccountName: "billingAccounts/0101-2020-3030" }),
+          stderr: "",
+          code: 0,
+        };
+      }
+      if (args[0] === "services" && args[1] === "enable") return { stdout: "", stderr: "", code: 0 };
+      if (args[0] === "iam" && args[1] === "service-accounts" && args[2] === "describe") {
+        return { stdout: "", stderr: "Not found", code: 1 };
+      }
+      if (args[0] === "iam" && args[1] === "service-accounts" && args[2] === "create") {
+        return { stdout: "", stderr: "", code: 0 };
+      }
+      if (args[0] === "projects" && args[1] === "add-iam-policy-binding") {
+        return { stdout: "", stderr: "", code: 0 };
+      }
+      if (args[0] === "iam" && args[1] === "service-accounts" && args[2] === "keys") {
+        fs.writeFileSync(kp, "{}", "utf-8");
+        return { stdout: "", stderr: "", code: 0 };
+      }
+      return { stdout: "", stderr: "", code: 0 };
+    });
+  };
+
+  it("interactively prompts and verifies catalog branch upon Enter after accepting terms", async () => {
+    const io = createMockIO();
+    const mockExec = createStandardMockExec(keyPath);
+
+    let verifyAttempt = 0;
+    const mockCatalogClient = {
+      getDefaultBranch: vi.fn().mockImplementation(async () => {
+        verifyAttempt++;
+        if (verifyAttempt === 1) {
+          const err: any = new Error("Your project doesn't have Cloud Retail enabled");
+          err.code = 9;
+          throw err;
+        }
+        return [{ branch: "projects/test-store/locations/global/catalogs/default_catalog/branches/0" }];
+      }),
+      setDefaultBranch: vi.fn(),
+      close: vi.fn(),
+    };
+
+    io.prompt = vi.fn().mockResolvedValue(""); // user presses Enter
+
+    await runSetupWizard(
+      {
+        projectId: "test-store",
+        keyPath,
+        envFile,
+        yes: false,
+      },
+      io,
+      mockExec,
+      mockCatalogClient
+    );
+
+    // Formatted warning with console link
+    expect(
+      io.warns.some(
+        (w) =>
+          w.includes("Retail Data Use Terms") &&
+          w.includes("https://console.cloud.google.com/ai/retail/start?project=test-store")
+      )
+    ).toBe(true);
+
+    // Prompted user
+    expect(io.prompt).toHaveBeenCalledWith(
+      "Press Enter after accepting the terms in the console to verify..."
+    );
+
+    // Success confirmed
+    expect(
+      io.successes.some((s) => s.includes("✔ Retail Data Use Terms verified and catalog branch active."))
+    ).toBe(true);
+
+    // Next steps does not require accepting terms since it was verified
+    expect(
+      io.logs.some((l) => l.includes("Accept Retail Data Use Terms in the Google Cloud Console:"))
+    ).toBe(false);
+  });
+
+  it("retries in a loop until terms are accepted", async () => {
+    const io = createMockIO();
+    const mockExec = createStandardMockExec(keyPath);
+
+    let verifyAttempt = 0;
+    const mockCatalogClient = {
+      getDefaultBranch: vi.fn().mockImplementation(async () => {
+        verifyAttempt++;
+        if (verifyAttempt < 3) {
+          const err: any = new Error("Retail data use terms not accepted");
+          err.code = 9;
+          throw err;
+        }
+        return [{ branch: "projects/test-store/locations/global/catalogs/default_catalog/branches/0" }];
+      }),
+      setDefaultBranch: vi.fn(),
+      close: vi.fn(),
+    };
+
+    io.prompt = vi.fn().mockResolvedValue(""); // user presses Enter each time
+
+    await runSetupWizard(
+      {
+        projectId: "test-store",
+        keyPath,
+        envFile,
+        yes: false,
+      },
+      io,
+      mockExec,
+      mockCatalogClient
+    );
+
+    expect(io.prompt).toHaveBeenCalledTimes(2);
+    expect(
+      io.warns.some((w) => w.includes("Retail Data Use Terms are still not accepted"))
+    ).toBe(true);
+    expect(
+      io.successes.some((s) => s.includes("✔ Retail Data Use Terms verified and catalog branch active."))
+    ).toBe(true);
+  });
+
+  it("handles user skipping retail terms verification interactively", async () => {
+    const io = createMockIO();
+    const mockExec = createStandardMockExec(keyPath);
+
+    const mockCatalogClient = {
+      getDefaultBranch: vi.fn().mockRejectedValue({
+        code: 9,
+        message: "Your project doesn't have Cloud Retail enabled",
+      }),
+      setDefaultBranch: vi.fn(),
+      close: vi.fn(),
+    };
+
+    io.prompt = vi.fn().mockResolvedValue("skip"); // user types skip
+
+    await runSetupWizard(
+      {
+        projectId: "test-store",
+        keyPath,
+        envFile,
+        yes: false,
+      },
+      io,
+      mockExec,
+      mockCatalogClient
+    );
+
+    expect(io.prompt).toHaveBeenCalledWith(
+      "Press Enter after accepting the terms in the console to verify..."
+    );
+    expect(
+      io.warns.some(
+        (w) =>
+          w.includes("Skipped Retail Data Use Terms verification") &&
+          w.includes("https://console.cloud.google.com/ai/retail/start?project=test-store")
+      )
+    ).toBe(true);
+
+    // Next steps must include activation URL because verification could not be completed
+    expect(
+      io.logs.some(
+        (l) =>
+          l.includes("Accept Retail Data Use Terms in the Google Cloud Console:") ||
+          l.includes("https://console.cloud.google.com/ai/retail/start?project=test-store")
+      )
+    ).toBe(true);
+  });
+
+  it("displays warning note with console URL without prompting when running with --yes", async () => {
+    const io = createMockIO();
+    const mockExec = createStandardMockExec(keyPath);
+
+    const mockCatalogClient = {
+      getDefaultBranch: vi.fn().mockRejectedValue({
+        code: 9,
+        message: "FAILED_PRECONDITION: Retail data use terms have not been accepted",
+      }),
+      setDefaultBranch: vi.fn(),
+      close: vi.fn(),
+    };
+
+    await runSetupWizard(
+      {
+        projectId: "test-store",
+        keyPath,
+        envFile,
+        yes: true,
+      },
+      io,
+      mockExec,
+      mockCatalogClient
+    );
+
+    // Should not prompt in non-interactive mode
+    expect(io.prompt).not.toHaveBeenCalled();
+
+    // Formatted warning with console link
+    expect(
+      io.warns.some(
+        (w) =>
+          w.includes("Retail Data Use Terms") &&
+          w.includes("https://console.cloud.google.com/ai/retail/start?project=test-store")
+      )
+    ).toBe(true);
+
+    // Warning note that verification was skipped with console URL
+    expect(
+      io.warns.some(
+        (w) =>
+          w.includes("Skipped Retail Data Use Terms verification") &&
+          w.includes("https://console.cloud.google.com/ai/retail/start?project=test-store")
+      )
+    ).toBe(true);
+
+    // Next steps must include activation URL
+    expect(
+      io.logs.some(
+        (l) =>
+          l.includes("Accept Retail Data Use Terms in the Google Cloud Console:") ||
+          l.includes("https://console.cloud.google.com/ai/retail/start?project=test-store")
+      )
+    ).toBe(true);
+  });
+
+  it("skips catalog verification entirely when --skip-catalog-verify is passed", async () => {
+    const io = createMockIO();
+    const mockExec = createStandardMockExec(keyPath);
+
+    const mockCatalogClient = {
+      getDefaultBranch: vi.fn(),
+      setDefaultBranch: vi.fn(),
+      close: vi.fn(),
+    };
+
+    await runSetupWizard(
+      {
+        projectId: "test-store",
+        keyPath,
+        envFile,
+        yes: true,
+        skipCatalogVerify: true,
+      },
+      io,
+      mockExec,
+      mockCatalogClient
+    );
+
+    expect(mockCatalogClient.getDefaultBranch).not.toHaveBeenCalled();
+    expect(mockCatalogClient.setDefaultBranch).not.toHaveBeenCalled();
+    expect(io.prompt).not.toHaveBeenCalled();
+    expect(
+      io.logs.some((l) => l.includes("Accept Retail Data Use Terms in the Google Cloud Console:"))
+    ).toBe(false);
+  });
+
+  it("skips catalog verification entirely when --dry-run is passed", async () => {
+    const io = createMockIO();
+    const mockExec = createStandardMockExec(keyPath);
+
+    const mockCatalogClient = {
+      getDefaultBranch: vi.fn(),
+      setDefaultBranch: vi.fn(),
+      close: vi.fn(),
+    };
+
+    await runSetupWizard(
+      {
+        projectId: "test-store",
+        keyPath,
+        envFile,
+        yes: true,
+        dryRun: true,
+      },
+      io,
+      mockExec,
+      mockCatalogClient
+    );
+
+    expect(mockCatalogClient.getDefaultBranch).not.toHaveBeenCalled();
+    expect(mockCatalogClient.setDefaultBranch).not.toHaveBeenCalled();
+    expect(io.prompt).not.toHaveBeenCalled();
+    expect(
+      io.logs.some((l) => l.includes("Accept Retail Data Use Terms in the Google Cloud Console:"))
+    ).toBe(false);
   });
 });
 
