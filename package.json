@@ -21,7 +21,7 @@
     "./package.json": "./package.json"
   },
   "bin": {
-    "medusa-ai-commerce-search": "./bin/cli.js"
+    "medusa-ai-commerce-search": "bin/cli.js"
   },
   "files": [
     "dist",
@@ -47,11 +47,11 @@
     "ecommerce",
     "recommendations"
   ],
-  "author": "",
+  "author": "Farid Gharagozlou <faridghar@gmail.com>",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/faridghar/medusa-ai-commerce-search.git"
+    "url": "git+https://github.com/faridghar/medusa-ai-commerce-search.git"
   },
   "type": "commonjs",
   "dependencies": {
