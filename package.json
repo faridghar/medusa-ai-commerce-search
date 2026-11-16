@@ -1,6 +1,6 @@
 {
   "name": "medusa-ai-commerce-search",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Google AI Commerce Search (Google Cloud Retail / Vertex AI Search for Retail) module provider and recommendations for Medusa v2",
   "main": "dist/index.js",
   "module": "dist/index.mjs",
@@ -41,6 +41,7 @@
     "medusa-v2",
     "medusa-plugin",
     "medusa-plugin-integration",
+    "medusa-plugin-search",
     "search",
     "google-cloud-retail",
     "vertex-ai-search",
