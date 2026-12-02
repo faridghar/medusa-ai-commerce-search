@@ -1,0 +1,100 @@
+name: Bug Report
+description: Report a reproducible bug in medusa-ai-commerce-search or medusa-ai-commerce-search-client
+title: "[Bug]: "
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to file a bug report!
+        > **Security Warning:** Never paste Google Cloud service account JSON keys (`gcp-retail-key.json`), `private_key` values, API keys, or sensitive `.env` secrets into any field below. Always redact credentials and sensitive project identifiers before submitting.
+
+  - type: input
+    id: package-version
+    attributes:
+      label: medusa-ai-commerce-search version
+      description: Version of `medusa-ai-commerce-search` (and `medusa-ai-commerce-search-client` if applicable).
+      placeholder: "1.0.1"
+    validations:
+      required: true
+
+  - type: input
+    id: medusa-version
+    attributes:
+      label: "@medusajs/framework version"
+      description: Installed version of `@medusajs/framework` in your Medusa v2 backend.
+      placeholder: "2.21.2"
+    validations:
+      required: true
+
+  - type: input
+    id: node-version
+    attributes:
+      label: Node.js version
+      description: Output of `node -v`.
+      placeholder: "v22.20.0"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: component
+    attributes:
+      label: Affected Area
+      description: Which part of the package is affected?
+      options:
+        - Search Provider (POST /store/ai-search/search / AiSearchService)
+        - Recommendations (POST /store/ai-search/recommendations / AiRecommendationsService)
+        - User Events & Subscribers (POST /store/ai-search/events / order.placed)
+        - Catalog Sync & Bulk Import (product subscribers / import-catalog)
+        - Storefront Client SDK (medusa-ai-commerce-search-client)
+        - Automated GCP Setup CLI (npx medusa-ai-commerce-search setup)
+        - Admin UI & Options Mapping (/admin/settings/ai-search)
+        - Other
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Minimal Reproduction Steps
+      description: Clear, step-by-step instructions (or minimal code/config snippet) to reproduce the issue.
+      placeholder: |
+        1. Configure `medusa-ai-commerce-search` with ...
+        2. Send a request to ...
+        3. Observe error ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected-behavior
+    attributes:
+      label: Expected Behavior
+      description: What did you expect to happen?
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual-behavior
+    attributes:
+      label: Actual Behavior
+      description: What happened instead?
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Sanitized Error / Log Output
+      description: "Paste relevant error messages or stack traces. DO NOT include GCP service account JSON keys, private keys, API keys, or secret environment variables."
+      render: shell
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: credential-safety
+    attributes:
+      label: Credential Hygiene
+      options:
+        - label: I confirm I have redacted all GCP service account JSON keys, private keys, API keys, and sensitive secrets from this report.
+          required: true
