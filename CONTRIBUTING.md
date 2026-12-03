@@ -4,7 +4,7 @@ Thank you for your interest in contributing to `medusa-ai-commerce-search`! This
 
 ## Prerequisites
 
-- **Node.js**: `22.20+` (Node.js 22 LTS or newer)
+- **Node.js**: `22.22+` (Node.js 22 LTS or newer)
 - **npm**: `10+` (workspace-aware; `packages/*` is configured via npm workspaces in the root `package.json`)
 
 ## Local Development Setup
