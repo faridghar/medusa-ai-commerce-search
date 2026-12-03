@@ -1,0 +1,36 @@
+{
+  "eventType": "purchase-complete",
+  "visitorId": "vis_9f8e7d6c5b4a",
+  "eventTime": {
+    "seconds": "1733212800",
+    "nanos": 0
+  },
+  "productDetails": [
+    {
+      "product": {
+        "id": "var_01J9MERINOHOODIE_M"
+      },
+      "quantity": {
+        "value": 2
+      }
+    },
+    {
+      "product": {
+        "id": "var_01J9ALPINEPULLOVER_L"
+      },
+      "quantity": {
+        "value": 3
+      }
+    }
+  ],
+  "purchaseTransaction": {
+    "id": "order_01J9CHECKOUT99",
+    "revenue": 572,
+    "tax": 45.76,
+    "cost": 0,
+    "currencyCode": "USD"
+  },
+  "userInfo": {
+    "userId": "cus_01J9SHOPPER42"
+  }
+}

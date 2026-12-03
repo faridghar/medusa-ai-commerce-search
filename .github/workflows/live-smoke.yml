@@ -1,0 +1,98 @@
+name: Live GCP Retail Smoke
+
+on:
+  workflow_dispatch:
+    inputs:
+      gcp_location:
+        description: "Google Cloud Retail location (defaults to vars.GCP_LOCATION or 'global')"
+        required: false
+        type: string
+      gcp_catalog_id:
+        description: "Google Cloud Retail catalog ID (defaults to vars.GCP_CATALOG_ID or 'default_catalog')"
+        required: false
+        type: string
+      gcp_serving_config_id:
+        description: "Search serving config ID (defaults to vars.GCP_SERVING_CONFIG_ID or 'default_search')"
+        required: false
+        type: string
+      gcp_recommendations_serving_config_id:
+        description: "Recommendations serving config ID (defaults to vars.GCP_RECOMMENDATIONS_SERVING_CONFIG_ID or 'recently_viewed_default')"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  live-smoke:
+    name: Live GCP Retail Smoke
+    runs-on: ubuntu-latest
+    steps:
+      - name: Preflight OIDC configuration check
+        id: preflight
+        env:
+          GCP_WORKLOAD_IDENTITY_PROVIDER: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          GCP_SERVICE_ACCOUNT: ${{ vars.GCP_SERVICE_ACCOUNT }}
+          GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+        run: |
+          missing=()
+          if [ -z "${GCP_WORKLOAD_IDENTITY_PROVIDER}" ]; then
+            missing+=("GCP_WORKLOAD_IDENTITY_PROVIDER")
+          fi
+          if [ -z "${GCP_SERVICE_ACCOUNT}" ]; then
+            missing+=("GCP_SERVICE_ACCOUNT")
+          fi
+          if [ -z "${GCP_PROJECT_ID}" ]; then
+            missing+=("GCP_PROJECT_ID")
+          fi
+
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "configured=false" >> "${GITHUB_OUTPUT}"
+            msg="Skipping live GCP Retail smoke suite because required GitHub repository variable(s) are not configured yet: ${missing[*]}. Configure them under Settings > Secrets and variables > Actions > Variables (see CONTRIBUTING.md)."
+            echo "::notice title=GCP OIDC Not Configured::${msg}"
+            {
+              echo "### Live GCP Retail Smoke — Not Configured"
+              echo ""
+              echo "${msg}"
+            } >> "${GITHUB_STEP_SUMMARY}"
+            exit 0
+          fi
+
+          echo "configured=true" >> "${GITHUB_OUTPUT}"
+
+      - name: Checkout repository
+        if: steps.preflight.outputs.configured == 'true'
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        if: steps.preflight.outputs.configured == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install dependencies
+        if: steps.preflight.outputs.configured == 'true'
+        run: npm ci
+
+      - name: Authenticate to Google Cloud via Workload Identity Federation (OIDC)
+        if: steps.preflight.outputs.configured == 'true'
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+
+      - name: Run live Google Cloud Retail smoke suite
+        if: steps.preflight.outputs.configured == 'true'
+        env:
+          GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+          GCP_LOCATION: ${{ inputs.gcp_location || vars.GCP_LOCATION || 'global' }}
+          GCP_CATALOG_ID: ${{ inputs.gcp_catalog_id || vars.GCP_CATALOG_ID || 'default_catalog' }}
+          GCP_SERVING_CONFIG_ID: ${{ inputs.gcp_serving_config_id || vars.GCP_SERVING_CONFIG_ID || 'default_search' }}
+          GCP_RECOMMENDATIONS_SERVING_CONFIG_ID: ${{ inputs.gcp_recommendations_serving_config_id || vars.GCP_RECOMMENDATIONS_SERVING_CONFIG_ID || 'recently_viewed_default' }}
+        run: npm run test:e2e:gcp
