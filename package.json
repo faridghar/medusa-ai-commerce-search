@@ -34,6 +34,7 @@
   ],
   "scripts": {
     "test": "vitest run && npm --prefix packages/client test",
+    "test:e2e:gcp": "vitest run --config vitest.e2e.config.ts",
     "build": "node scripts/build-admin.js && tsup && tsc --emitDeclarationOnly && npm --prefix packages/client run build"
   },
   "keywords": [

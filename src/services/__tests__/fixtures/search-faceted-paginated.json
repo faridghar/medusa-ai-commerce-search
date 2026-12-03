@@ -1,0 +1,140 @@
+{
+  "results": [
+    {
+      "id": "prod_01J9MERINOHOODIE",
+      "product": {
+        "name": "projects/123456789012/locations/us-central1/catalogs/default_catalog/branches/0/products/prod_01J9MERINOHOODIE",
+        "id": "prod_01J9MERINOHOODIE",
+        "type": "PRIMARY",
+        "title": "Merino Wool Zip Hoodie",
+        "description": "Breathable 260gsm superfine merino wool zip hoodie for cold-weather layering.",
+        "categories": [
+          "Apparel > Outerwear > Hoodies"
+        ],
+        "brands": [
+          "Nordic Loom"
+        ],
+        "priceInfo": {
+          "currencyCode": "USD",
+          "price": 148,
+          "originalPrice": 185
+        },
+        "colorInfo": {
+          "colorFamilies": [
+            "Navy"
+          ],
+          "colors": [
+            "Midnight Navy"
+          ]
+        },
+        "sizes": [
+          "S",
+          "M",
+          "L"
+        ],
+        "materials": [
+          "Merino Wool"
+        ],
+        "availability": "IN_STOCK",
+        "uri": "/products/merino-wool-zip-hoodie",
+        "images": [
+          {
+            "uri": "https://cdn.example.com/products/merino-wool-zip-hoodie.jpg",
+            "height": 1200,
+            "width": 900
+          }
+        ],
+        "attributes": {
+          "handle": {
+            "text": [
+              "merino-wool-zip-hoodie"
+            ]
+          },
+          "collection": {
+            "text": [
+              "Winter Essentials"
+            ]
+          }
+        }
+      },
+      "matchingVariantCount": 3
+    },
+    {
+      "product": {
+        "name": "projects/123456789012/locations/us-central1/catalogs/default_catalog/branches/0/products/prod_01J9ALPINEPULLOVER",
+        "title": "Alpine Fleece Quarter-Zip",
+        "type": "PRIMARY",
+        "categories": [
+          "Apparel > Knitwear"
+        ],
+        "brands": [
+          "Summit Works"
+        ],
+        "priceInfo": {
+          "currencyCode": "USD",
+          "price": 92
+        },
+        "availability": "IN_STOCK",
+        "uri": "/products/alpine-fleece-quarter-zip"
+      },
+      "matchingVariantCount": 1
+    }
+  ],
+  "facets": [
+    {
+      "key": "categories",
+      "dynamicFacet": false,
+      "values": [
+        {
+          "value": "Apparel > Outerwear > Hoodies",
+          "count": "24"
+        },
+        {
+          "value": "Apparel > Knitwear",
+          "count": "9"
+        }
+      ]
+    },
+    {
+      "key": "price",
+      "dynamicFacet": false,
+      "values": [
+        {
+          "interval": {
+            "minimum": 0,
+            "maximum": 100
+          },
+          "count": "6",
+          "minValue": 45,
+          "maxValue": 92
+        },
+        {
+          "interval": {
+            "minimum": 100,
+            "maximum": 250
+          },
+          "count": "27",
+          "minValue": 110,
+          "maxValue": 240
+        }
+      ]
+    },
+    {
+      "key": "attributes.collection",
+      "dynamicFacet": true,
+      "values": [
+        {
+          "value": "Winter Essentials",
+          "count": "14"
+        }
+      ]
+    }
+  ],
+  "totalSize": 33,
+  "attributionToken": "Chd2ZXJ0ZXhfc2VhcmNoX2F0dHJfMDAx",
+  "nextPageToken": "CAE6GnBhZ2VfdG9rZW5fY3Vyc29yXzAwMg==",
+  "queryExpansionInfo": {
+    "expandedQuery": true,
+    "pinnedResultCount": "2"
+  }
+}
